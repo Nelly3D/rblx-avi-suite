@@ -423,6 +423,50 @@ def outer_head_triangles(triangles, coords):
     return [tri for tri in triangles if components[tri[0]]==main]
 
 
+class _Regions:
+    def __init__(self, values):
+        from types import SimpleNamespace
+        self.data = [SimpleNamespace(value=v) for v in values]
+
+
+def cage_regions(body, mesh, rig):
+    """Split the body for caging the way Roblox does: at the rig's joints.
+
+    Each face goes to the body part whose bone (or a child such as a finger or
+    the jaw) has the most skin weight on it. Returns None when the rig cannot
+    tell every part apart, so the painted body regions are used instead."""
+    if not rig or rig.type != 'ARMATURE' or not body.vertex_groups:
+        return None
+    def owner(name):
+        bone = rig.data.bones.get(name)
+        while bone:
+            if bone.name in a.PARTS:
+                return bone.name
+            if bone.name in ('HeadBase', 'DynamicHead'):
+                return 'Head'
+            bone = bone.parent
+        return None
+    group_part = {g.index: owner(g.name) for g in body.vertex_groups}
+    vertex_part = []
+    for vertex in mesh.vertices:
+        totals = {}
+        for g in vertex.groups:
+            part = group_part.get(g.group)
+            if part and g.weight > 0:
+                totals[part] = totals.get(part, 0)+g.weight
+        vertex_part.append(max(totals, key=totals.get) if totals else None)
+    if len({p for p in vertex_part if p}) < len(a.PARTS):
+        return None
+    values = []
+    for poly in mesh.polygons:
+        counts = {}
+        for i in poly.vertices:
+            if vertex_part[i]:
+                counts[vertex_part[i]] = counts.get(vertex_part[i], 0)+1
+        values.append(a.PARTS.index(max(counts, key=counts.get))+1 if counts else 0)
+    return _Regions(values)
+
+
 def repair_wire_clearance(context, wire, parts):
     """Resolve sampled penetrations on the welded surface in its displayed pose."""
     body = cage_body(context.scene)
@@ -436,7 +480,7 @@ def repair_wire_clearance(context, wire, parts):
     margin = height*context.scene.rbx_cage_clearance
     tolerance = max(height*.00015, 1e-8)
     flip = target.matrix_world.to_3x3().determinant()<0
-    attr = mesh.attributes.get(a.REGION)
+    attr = cage_regions(body, mesh, wire.parent) or mesh.attributes.get(a.REGION)
     split = cage_part(body)
     by_region = {}
     for tri in mesh.loop_triangles:
@@ -478,10 +522,14 @@ def repair_wire_clearance(context, wire, parts):
         neighbors[i].add(j)
         neighbors[j].add(i)
     scales = [sorted((initial[i]-initial[j]).length for j in linked) for i,linked in enumerate(neighbors)]
+    from .cage_helpers import helper_anchors
+    locked = {mapping[part][i] for part, pins in helper_anchors(context.scene, body).items() if part in mapping for i in pins}
     head = set(mapping.get('Head', ()))
     limits = [min(height*(.04 if i in head else .025),
                   max(margin*2,row[len(row)//2]*(.95 if i in head else .6))) if row else margin
               for i,row in enumerate(scales)]
+    for i in locked:
+        limits[i] = -1.  # helpers decide these points
 
     def measure(points, collect=False):
         shifts = [Vector() for _ in points] if collect else None
@@ -553,10 +601,25 @@ def repair_wire_clearance(context, wire, parts):
         for face_id, triangle_id in overlaps:
             normal = -normals[triangle_id] if flip else normals[triangle_id]
             surface = coords[triangles[triangle_id][0]]
-            for i in faces[face_id]:
+            face = faces[face_id]
+            moved = False
+            for i in face:
                 depth = margin + (surface-values[i]).dot(normal)
                 if depth > 0:
+                    moved = True
                     shifts.setdefault(i, []).append(normal * min(depth, height*.004))
+            if not moved:
+                # A convex body feature pokes through the face between its corners:
+                # lift the whole face by how far the body rises above it.
+                corners = [values[i] for i in face]
+                center = sum(corners, Vector())/len(corners)
+                lift = (corners[1]-corners[0]).cross(corners[-1]-corners[0]).normalized()
+                if lift.dot(normal) < 0:
+                    lift = -lift
+                rise = max((coords[v]-center).dot(lift) for v in triangles[triangle_id]) + margin
+                if rise > 0:
+                    for i in face:
+                        shifts.setdefault(i, []).append(lift * min(rise, height*.004))
         if not shifts:
             break
         trial = values[:]
@@ -585,11 +648,110 @@ def repair_wire_clearance(context, wire, parts):
         part['_rbx_cage_contacts'] = after[key]
 
 
+def shrink_wire(context, wire, parts):
+    """Fit the welded cage from outside in, in its displayed pose."""
+    from .cage_shrink import inflate_fit
+    body = cage_body(context.scene)
+    context.view_layer.update()
+    target = body.evaluated_get(context.evaluated_depsgraph_get())
+    mesh = target.data
+    mesh.calc_loop_triangles()
+    coords = [target.matrix_world @ v.co for v in mesh.vertices]
+    height = max(p.z for p in coords)-min(p.z for p in coords)
+    clearance = height*context.scene.rbx_cage_clearance
+    rig = wire.parent
+    transforms = []
+    for vertex in wire.data.vertices:
+        matrix = wire.matrix_world.copy()
+        if rig and rig.data.pose_position!='REST' and vertex.groups:
+            influences = {wire.vertex_groups[g.group].name:g.weight for g in vertex.groups}
+            matrix = matrix @ skin_matrix(influences,rig)
+        transforms.append(matrix)
+    points = [matrix@v.co for matrix,v in zip(transforms,wire.data.vertices)]
+    faces = [tuple(face.vertices) for face in wire.data.polygons]
+    attr = mesh.attributes.get(a.REGION)
+    split = cage_part(body)
+    body_parts = [None]*len(coords)
+    for poly in mesh.polygons:
+        value = attr.data[poly.index].value if attr else 0
+        part = split or (a.PARTS[value-1] if 0<value<=len(a.PARTS) else None)
+        for index in poly.vertices:
+            body_parts[index] = part
+    mapping = json.loads(wire['_rbx_cage_fitted_wire'])
+    owner = {}
+    for part,indices in mapping.items():
+        for index in indices:
+            owner.setdefault(index,set()).add(part)
+    face_parts = []
+    for face in faces:
+        shared = set.intersection(*(owner[i] for i in face))
+        face_parts.append(next(iter(shared)) if len(shared)==1 else (sorted(shared)[0] if shared else None))
+    # The face needs room to cover lips and brows; small parts such as hands stay close to the template.
+    caps = [2.5 if 'Head' in owner.get(i,()) else .8 for i in range(len(points))]
+    fitted, outside = inflate_fit(points, faces, coords, body_parts, face_parts, clearance, caps=caps)
+    for vertex,point,matrix in zip(wire.data.vertices,fitted,transforms):
+        vertex.co = matrix.inverted_safe()@point
+    wire.data.update()
+    wire['_rbx_cage_outside'] = outside
+
+
+def mirror_pairs(mapping):
+    """Pair each welded cage point with its left/right twin on the template."""
+    from mathutils.kdtree import KDTree
+    source = templates()['cages']
+    position = {}
+    for part, indices in mapping.items():
+        for k, index in enumerate(indices):
+            position.setdefault(index, Vector(source[part+'_OuterCage']['vertices'][k]))
+    keys = sorted(position)
+    tree = KDTree(len(keys))
+    for n, index in enumerate(keys):
+        tree.insert(position[index], n)
+    tree.balance()
+    pairs = {}
+    for index in keys:
+        p = position[index]
+        found, n, distance = tree.find(Vector((-p.x, p.y, p.z)))
+        if found is not None and distance < 1e-4:
+            pairs[index] = keys[n]
+    return pairs
+
+
+def symmetric_coords(coords, mapping):
+    """Average each point with its mirrored twin so the cage is exactly symmetrical."""
+    pairs = mirror_pairs(mapping)
+    result = [Vector(c) for c in coords]
+    for i, j in pairs.items():
+        a, b = Vector(coords[i]), Vector(coords[j])
+        result[i] = Vector(((a.x-b.x)*.5, (a.y+b.y)*.5, (a.z+b.z)*.5))
+    return result
+
+
+def pin_helpers(context, wire, mapping):
+    """Put helper-pinned points exactly on their helpers in the displayed pose."""
+    from .cage_helpers import helper_anchors
+    targets = {}
+    for part, pins in helper_anchors(context.scene, cage_body(context.scene)).items():
+        if part in mapping:
+            for i, point in pins.items():
+                targets.setdefault(mapping[part][i], []).append(point)
+    rig = wire.parent
+    for index, points in targets.items():
+        vertex = wire.data.vertices[index]
+        matrix = wire.matrix_world.copy()
+        if rig and rig.data.pose_position!='REST' and vertex.groups:
+            matrix = matrix @ skin_matrix({wire.vertex_groups[g.group].name:g.weight for g in vertex.groups}, rig)
+        vertex.co = matrix.inverted_safe() @ (sum(points, Vector())/len(points))
+    wire.data.update()
+
+
 def join_preview(context, parts):
     scene = context.scene
     coords, faces, groups, mapping = shared_wire_data(parts)
+    coords = symmetric_coords(coords, mapping)
     mesh = bpy.data.meshes.new('Avatar Cage')
     mesh.from_pydata(coords, [], faces)
+    mesh.shade_smooth()
     obj = bpy.data.objects.new('Avatar Cage', mesh)
     scene.collection.objects.link(obj)
     obj['_rbx_cage_preview'] = True
@@ -606,12 +768,13 @@ def join_preview(context, parts):
     if obj.parent:
         mod = obj.modifiers.new('Armature','ARMATURE')
         mod.object = obj.parent
-    repair_wire_clearance(context,obj,parts)
     from .cage_drag import body_surfaces
     from .cage_contours import posed_matrix
     trees,margin = body_surfaces(context,obj)
     sources = templates()['cages']
-    for first,second in CONTOUR_JOINTS:
+    from .cage_helpers import helpers as _helpers
+    pinned_rings = bool(_helpers(scene, cage_body(scene)))
+    for first,second in ([] if pinned_rings else CONTOUR_JOINTS):
         if first not in mapping or second not in mapping:
             continue
         for index,_ in joint_contour(first,second,sources):
@@ -626,6 +789,13 @@ def join_preview(context, parts):
             hit,normal,_,_ = min((trees[n].find_nearest(point) for n in (first,second)),key=lambda x:x[3])
             vertex.co = matrix.inverted_safe() @ (hit+normal*margin)
     obj.data.update()
+    # Resolve clearance last so joint snapping cannot push faces back into the body.
+    # Clearance is handled per part by conform_fit (face lift), so no extra repair pass here.
+    # Clearance repair works per point; restore exact left/right symmetry afterwards.
+    for vertex, point in zip(obj.data.vertices, symmetric_coords([v.co.copy() for v in obj.data.vertices], mapping)):
+        vertex.co = point
+    obj.data.update()
+    pin_helpers(context, obj, mapping)
     for part in parts:
         part.hide_set(True)
     return obj
@@ -742,24 +912,59 @@ def fit_surface(initial, faces, tree, clearance, anchors, flip):
         if all(acceptable(i,point,warped) for i,point in enumerate(warped)):
             values = warped
             break
-    for _ in range(12):
-        for i, point in enumerate(values):
-            if i in anchors:
+    def surface(point):
+        location, normal, _, _ = tree.find_nearest(point)
+        if location is None:
+            return None, None
+        return location, (-normal if flip else normal)
+
+    def loose(i, point, values):
+        # Only reject folds and extreme stretching; smoothing restores even spacing.
+        for j, length in lengths[i].items():
+            if length<1e-8:
                 continue
-            location, normal, _, _ = tree.find_nearest(point)
+            edge=point-values[j]
+            if not .2*length<=edge.length<=3.*length or edge.dot(initial[i]-initial[j])<=0:
+                return False
+        return True
+
+    free = [i for i in range(len(values)) if i not in anchors]
+    medians = []
+    for i in range(len(values)):
+        rest_edges = sorted(length for length in lengths[i].values() if length>1e-8)
+        medians.append(rest_edges[len(rest_edges)//2] if rest_edges else 0.)
+    # Alternate surface projection with tangential smoothing so the cage follows
+    # strong shape changes (jaw, knees, thumbs) while keeping template spacing.
+    for step in range(40):
+        weight = .35 if step<30 else .15
+        for i in free:
+            point = values[i]
+            location, normal = surface(point)
             if location is None:
                 continue
-            if flip:normal=-normal
-            correction = (location+normal*clearance-point)*.45
-            rest_edges = sorted(length for length in lengths[i].values() if length>1e-8)
-            if rest_edges:
-                limit = rest_edges[len(rest_edges)//2]*.3
-                if correction.length>limit:correction.length=limit
+            correction = location+normal*clearance-point
+            limit = medians[i]*.6
+            if limit and correction.length>limit:
+                correction.length = limit
+            linked = neighbors[i]
+            if linked:
+                average = sum((values[j] for j in linked), Vector())/len(linked)
+                rest = sum((initial[j] for j in linked), Vector())/len(linked)-initial[i]
+                relax = average-point-rest
+                relax -= normal*normal.dot(relax)
+                correction += relax*weight
             for factor in (1.,.5,.25):
                 candidate = point+correction*factor
-                if acceptable(i,candidate,values):
+                if loose(i,candidate,values):
                     values[i]=candidate
                     break
+    # Final pass: nothing may stay inside the surface.
+    for i in free:
+        location, normal = surface(values[i])
+        if location is not None and (values[i]-location).dot(normal)<clearance*.5:
+            candidate = location+normal*clearance
+            if loose(i,candidate,values):
+                values[i] = candidate
     contacts = 0
     for _,point in contact_samples(values,faces):
         location,normal,_,_=tree.find_nearest(point)
@@ -805,7 +1010,296 @@ def part_basis(basis, points):
     return Matrix((x,axis.cross(x),axis)).transposed()
 
 
-def build_preview(context, whole=False, transient=False):
+def _face_bone(rig, include, side=None):
+    """Find a facial bone by name parts, e.g. ('eye',) on the left side."""
+    import re
+    best=None
+    matches=[]
+    for bone in rig.pose.bones:
+        name=bone.name.casefold()
+        if not all(word in name for word in include) or any(word in name for word in ('brow','lid','lash','track','target','ctrl','mch')):
+            continue
+        if side:
+            left=bool(re.search(r'(^|[^a-z])l([^a-z]|$)|left',name))
+            right=bool(re.search(r'(^|[^a-z])r([^a-z]|$)|right',name))
+            if (side=='L' and (not left or right)) or (side=='R' and (not right or left)):
+                continue
+        score=(not bone.bone.use_deform, len(name))
+        if best is None or score<best[0]:
+            best=(score,bone)
+            matches=[bone]
+        elif score==best[0]:
+            matches.append(bone)
+    if not best:
+        return None
+    # Without a side, average equally good matches (e.g. UpperLip.L/.C/.R) so the point stays centred.
+    return rig.matrix_world@(sum((b.head for b in matches),Vector())/len(matches)) if not side else rig.matrix_world@best[1].head
+
+
+# Template hand cage points at the finger tips, found on the Roblox template
+# hand cage (fixed topology): thumb tip, index tip, middle tip, pinky tip.
+HAND_TIPS = {
+    'LeftHand': {'Thumb': (25, 24), 'Index': (18, 17), 'Middle': (35,), 'Pinky': (16, 15)},
+    'RightHand': {'Thumb': (35, 34), 'Index': (14, 15), 'Middle': (13,), 'Pinky': (28, 27)},
+}
+# Template points in the webbing between thumb and index finger.
+HAND_WEB = {'LeftHand': (2, 21), 'RightHand': (17, 40)}
+
+
+def _finger_bones(rig, part, finger):
+    side = part[:-4]
+    names = [b.name for b in rig.pose.bones if b.name.startswith(side) and finger in b.name and 'Hand' in b.name]
+    return [rig.pose.bones[n] for n in sorted(names)]
+
+
+def auto_hand_anchors(rig, part, tree, clearance):
+    """Put the template's finger-tip points on the tips of the rig's thumb and fingers."""
+    anchors = {}
+    for finger, ids in HAND_TIPS[part].items():
+        bones = _finger_bones(rig, part, finger)
+        if not bones:
+            continue
+        last = bones[-1]
+        head = rig.matrix_world @ last.head
+        tail = rig.matrix_world @ last.tail
+        direction = (tail-head).normalized()
+        hit = tree.ray_cast(head, direction)[0]
+        tip = (hit if hit is not None else tail) + direction*clearance
+        for i in ids:
+            anchors[i] = tip
+    thumb, index = _finger_bones(rig, part, 'Thumb'), _finger_bones(rig, part, 'Index')
+    if len(thumb) >= 2 and index:
+        # Pull the webbing down between the thumb and the index finger.
+        web = rig.matrix_world @ ((thumb[1].head+index[0].head)*.5)
+        hit, normal, _, _ = tree.find_nearest(web)
+        if hit is not None:
+            for i in HAND_WEB[part]:
+                anchors[i] = hit+normal*clearance
+    return anchors
+
+
+def _rim(center, front, template_loop, coords, normals, candidates, radius, clearance, half_width=None):
+    """Match a template loop to the visible rim of an opening (eyelids, lips).
+
+    For each template point, look in the same direction from the opening's
+    centre and take the closest body point that still faces forward: that is
+    the edge of the eyelid or lip as seen from the front."""
+    up = Vector((0, 0, 1))
+    side = up.cross(front).normalized()
+    up = front.cross(side).normalized()
+    def planar(v):
+        return Vector((v.dot(side), v.dot(up)))
+    tcenter = sum(template_loop, Vector())/len(template_loop)
+    usable = []
+    for i in candidates:
+        if normals[i].dot(front) < .3:
+            continue
+        offset = planar(coords[i]-center)
+        if 1e-6 < offset.length < radius:
+            usable.append((i, offset))
+    if len(usable) < len(template_loop):
+        return None
+    if half_width:
+        # Second pass: match by position across the opening, upper or lower lid/lip.
+        offsets = [planar(p-tcenter) for p in template_loop]
+        template_half = max(abs(o.x) for o in offsets) or 1.
+        template_height = max(abs(o.y) for o in offsets) or 1.
+        result = []
+        for o in offsets:
+            u = o.x/template_half*half_width
+            corner = abs(o.y) < template_height*.25
+            best = None
+            for i, offset in usable:
+                if not corner and offset.y*o.y <= 0:
+                    continue
+                # Prefer points at the same place across the opening, then the closest to its middle line.
+                score = abs(offset.y)+abs(offset.x-u)*3.
+                if best is None or score < best[0]:
+                    best = (score, i)
+            if best is None:
+                return None
+            result.append(coords[best[1]]+normals[best[1]]*clearance)
+        return result
+    result = []
+    for point in template_loop:
+        direction = planar(point-tcenter)
+        if direction.length < 1e-9:
+            return None
+        direction.normalize()
+        best = None
+        for i, offset in usable:
+            if offset.normalized().dot(direction) > .9:
+                if best is None or offset.length < best[0]:
+                    best = (offset.length, i)
+        if best is None:
+            return None
+        i = best[1]
+        result.append(coords[i]+normals[i]*clearance)
+    return result
+
+
+# Template ear tabs: the body rarely has matching ears, so they keep the
+# template's layout while fitting and are then laid flat on the head.
+EARS = (45, 46, 47, 51, 52, 118, 119)
+
+
+def head_ears(template):
+    ears = set(EARS)
+    for i in EARS:
+        x, y, z = template[i]
+        ears.add(min(range(len(template)), key=lambda j: (template[j][0]+x)**2+(template[j][1]-y)**2+(template[j][2]-z)**2))
+    return ears
+
+
+def _eye_opening(center, front, template_loop, coords, triangles, piece, spacing, clearance):
+    """Fit a template eye loop around the part of the eye that shows between the lids.
+
+    Rays from the front find where the eye piece is visible; the template loop
+    keeps its own shape, is fitted to that visible area and laid on the first
+    surface the rays meet (eyelid or eye), so it never sinks into the socket."""
+    from mathutils.bvhtree import BVHTree
+    if not piece:
+        return None
+    used = sorted({v for t in triangles for v in t})
+    remap = {v: k for k, v in enumerate(used)}
+    tree = BVHTree.FromPolygons([coords[v] for v in used], [[remap[v] for v in t] for t in triangles])
+    eye_faces = {k for k, t in enumerate(triangles) if all(v in piece for v in t)}
+    up = Vector((0, 0, 1))
+    side = up.cross(front).normalized()
+    up = front.cross(side).normalized()
+    reach = spacing*.6
+    start = center+front*spacing*3
+    seen = []
+    steps = 40
+    for a in range(-steps, steps+1):
+        for b in range(-steps, steps+1):
+            u, w = a/steps*reach, b/steps*reach
+            hit, _, face, _ = tree.ray_cast(start+side*u+up*w, -front, spacing*6)
+            if hit is not None and face in eye_faces:
+                seen.append((u, w))
+    if len(seen) < 8:
+        return None
+    us, ws = [u for u, _ in seen], [w for _, w in seen]
+    middle = Vector(((min(us)+max(us))*.5, (min(ws)+max(ws))*.5))
+    half = Vector(((max(us)-min(us))*.5, (max(ws)-min(ws))*.5))
+    tcenter = sum(template_loop, Vector())/len(template_loop)
+    offsets = [Vector(((p-tcenter).dot(side), (p-tcenter).dot(up))) for p in template_loop]
+    tu = max(abs(o.x) for o in offsets) or 1.
+    tw = max(abs(o.y) for o in offsets) or 1.
+    result = []
+    for o in offsets:
+        # Sit just outside the visible eye so the lid edge stays inside the loop.
+        u = middle.x+o.x/tu*half.x*1.1
+        w = middle.y+o.y/tw*half.y*1.15
+        hit, normal, _, _ = tree.ray_cast(start+side*u+up*w, -front, spacing*6)
+        if hit is None:
+            return None
+        if normal.dot(front) < 0:
+            normal = -normal
+        result.append(hit+normal*clearance)
+    return result
+
+
+def auto_face_rims(rig, triangles, coords, mesh, body, initial, clearance, whole=()):
+    """Snap the template's eye and mouth loops onto the model's eye and lip openings."""
+    eyes = {side: _face_bone(rig, ('eye',), side) for side in ('L', 'R')}
+    upper, lower = _face_bone(rig, ('upper', 'lip')), _face_bone(rig, ('lower', 'lip'))
+    corners = [_face_bone(rig, ('corner',), side) for side in ('L', 'R')]
+    if not all(eyes.values()):
+        return {}
+    ids = {i for t in triangles for i in t}
+    center = sum((coords[i] for i in ids), Vector())/len(ids)
+    front = (eyes['L']+eyes['R'])*.5-center
+    front.z = 0
+    if front.length_squared < 1e-12:
+        return {}
+    front.normalize()
+    rotation = body.matrix_world.to_3x3().inverted_safe().transposed()
+    normals = {i: (rotation@mesh.vertices[i].normal).normalized() for i in ids}
+    if body.matrix_world.determinant() < 0:
+        normals = {i: -n for i, n in normals.items()}
+    spacing = (eyes['L']-eyes['R']).length
+    # Eye bones often sit behind the eye; a detached eyeball or eye shell
+    # near the bone marks the real opening.
+    shell = set(triangles)
+    links = {}
+    for t in whole:
+        if t not in shell:
+            for v in t:
+                links.setdefault(v, set()).update(t)
+    pieces, seen = [], set()
+    for start in links:
+        if start in seen:
+            continue
+        stack, piece = [start], set()
+        while stack:
+            v = stack.pop()
+            if v in seen:
+                continue
+            seen.add(v)
+            piece.add(v)
+            stack.extend(links[v]-seen)
+        middle = sum((coords[v] for v in piece), Vector())/len(piece)
+        pieces.append((middle, sum((coords[v]-middle).length for v in piece)/len(piece), piece))
+    widths = {'L': spacing*.3, 'R': spacing*.3}
+    eye_pieces = {}
+    for side in ('L', 'R'):
+        sign = 1 if eyes[side].x >= (eyes['L'].x+eyes['R'].x)*.5 else -1
+        nearby = [item for item in pieces if (item[0]-eyes[side]).length < spacing and (item[0].x-(eyes['L'].x+eyes['R'].x)*.5)*sign > 0]
+        if nearby:
+            eyes[side], widths[side], eye_pieces[side] = min(nearby, key=lambda item: (item[0]-eyes[side]).length)
+    anchors = {}
+    openings = []
+    for key, side in (('EYE_L', 'L'), ('EYE_R', 'R')):
+        rim = _eye_opening(eyes[side], front, [initial[i] for i in HEAD_GUIDES[key][1]], coords, list(whole) or list(triangles), eye_pieces.get(side), spacing, clearance)
+        if rim:
+            anchors.update(zip(HEAD_GUIDES[key][1], rim))
+        else:
+            openings.append((key, eyes[side], spacing*.45, widths[side]))
+    if upper and lower:
+        width = (corners[0]-corners[1]).length if all(corners) else spacing
+        openings.append(('MOUTH', (upper+lower)*.5, width*.75, width*.5))
+    for key, guess, radius, half in openings:
+        loop = HEAD_GUIDES[key][1]
+        template_loop = [initial[i] for i in loop]
+        rim = None
+        middle = guess
+        rim = (_rim(middle, front, template_loop, coords, normals, ids, radius, clearance, half)
+               or _rim(middle, front, template_loop, coords, normals, ids, radius, clearance))
+        if rim:
+            anchors.update(zip(loop, rim))
+    return anchors
+
+
+def auto_face_anchors(rig, tree, triangles, coords):
+    """Line the template's eye and mouth loops up with the rig's eye and lip bones."""
+    eyes={side:_face_bone(rig,('eye',),side) for side in ('L','R')}
+    upper=_face_bone(rig,('upper','lip'))
+    lower=_face_bone(rig,('lower','lip'))
+    if not all(eyes.values()):
+        return []
+    ids={i for t in triangles for i in t}
+    center=sum((coords[i] for i in ids),Vector())/len(ids)
+    front=(eyes['L']+eyes['R'])*.5-center
+    front.z=0
+    if front.length_squared<1e-12:
+        return []
+    front.normalize()
+    def surface(point):
+        hit=tree.ray_cast(point,front)[0]
+        return hit if hit is not None else tree.find_nearest(point)[0]
+    anchors=[]
+    for key,point in (('EYE_L',eyes['L']),('EYE_R',eyes['R']),('UPPER_LIP',upper),('LOWER_LIP',lower)):
+        if point is None:
+            continue
+        target=surface(point)
+        if target is not None:
+            loop=(HEAD_GUIDES|FACE_GUIDES)[key][1]
+            anchors.append((list(loop),target))
+    return anchors
+
+
+def build_preview(context, whole=False, transient=False, use_helpers=True):
     scene=context.scene;body=cage_body(scene);rig=scene.rbc_armature
     if not body:raise ValueError('Choose the body mesh in Caging')
     if body.mode=='EDIT':body.update_from_editmode()
@@ -814,17 +1308,20 @@ def build_preview(context, whole=False, transient=False):
     try:
         context.view_layer.update()
         dg=context.evaluated_depsgraph_get();mesh=bpy.data.meshes.new_from_object(body.evaluated_get(dg),preserve_all_data_layers=True,depsgraph=dg)
-        attr=mesh.attributes.get(a.REGION)
+        attr=(cage_regions(body,mesh,rig) if not scene.get('_rbx_cage_painted_regions') else None) or mesh.attributes.get(a.REGION)
         split_part=next((part for part in a.PARTS if body.name.casefold()==(part+'_Geo').casefold()),None)
         if not split_part and (not attr or len(attr.data)!=len(mesh.polygons)):
             raise ValueError('Assign body regions in Export Avatar, or choose a named body part such as Head_Geo')
         mesh.calc_loop_triangles();coords=[body.matrix_world@v.co for v in mesh.vertices]
         selected=[split_part] if split_part else list(a.PARTS) if whole or scene.rbx_cage_part=='ALL' else [scene.rbx_cage_part]
         viewport_anchors=edited_anchors(scene,body)
+        from .cage_helpers import helper_anchors
+        helper_targets={} if use_helpers is False else helper_anchors(scene,body)
         template=templates();basis=body_basis(body,mesh,coords,attr);height=max(p.z for p in coords)-min(p.z for p in coords);clearance=height*scene.rbx_cage_clearance
         for part in selected:
             region=a.PARTS.index(part)+1;triangles=[tuple(t.vertices) for t in mesh.loop_triangles if split_part or attr.data[t.polygon_index].value==region]
             if not triangles:raise ValueError('No body faces assigned to '+part)
+            whole_part=triangles
             if part=='Head':triangles=outer_head_triangles(triangles,coords)
             tree=BVHTree.FromPolygons(coords,triangles,all_triangles=True)
             indices={i for t in triangles for i in t};bone=('HeadBase' if 'HeadBase' in rig.data.bones else 'Head') if rig and part=='Head' else part
@@ -834,7 +1331,8 @@ def build_preview(context, whole=False, transient=False):
             initial=oriented_fit(part,source_points,target_points,basis)
             guides=[g for g in body_guides(scene,body) if g.part==part and all(i<len(initial) for i in guide_indices(g))]
             anchors={}
-            for ids,target in [(guide_indices(g),body.matrix_world@Vector(g.target)) for g in guides]+viewport_anchors.get(part,[]):
+            automatic=[]
+            for ids,target in [(guide_indices(g),body.matrix_world@Vector(g.target)) for g in guides]+automatic+viewport_anchors.get(part,[]):
                 centroid=sum((initial[i] for i in ids),Vector())/len(ids)
                 for i in ids:
                     movement=target-centroid
@@ -842,7 +1340,24 @@ def build_preview(context, whole=False, transient=False):
                         limit=max((point-centroid).length for point in initial)*.25
                         if movement.length>limit:movement.length=limit
                     anchors[i]=initial[i]+movement
-            projected,contacts=fit_surface(initial,source['faces'],tree,clearance,anchors,body.matrix_world.determinant()<0)
+            pinned=helper_targets.get(part)
+            if pinned is not None:
+                # Helpers decide this part: pin their template points, skip automatic placement.
+                anchors.update(pinned)
+            elif rig and part=='Head' and not guides:
+                anchors.update(auto_face_rims(rig,triangles,coords,mesh,body,initial,clearance,whole_part))
+            if pinned is None and rig and part in ('LeftHand','RightHand') and not guides:
+                anchors.update(auto_hand_anchors(rig,part,tree,clearance))
+            if scene.get('_rbx_cage_legacy_fit'):
+                projected,contacts=fit_surface(initial,source['faces'],tree,clearance,anchors,body.matrix_world.determinant()<0)
+            else:
+                from .cage_shrink import conform_fit
+                ids=sorted(indices)
+                normal_matrix=body.matrix_world.to_3x3().inverted_safe().transposed()
+                normals=[(normal_matrix@mesh.vertices[i].normal).normalized() for i in ids]
+                if body.matrix_world.determinant()<0:normals=[-n for n in normals]
+                projected=conform_fit(initial,source['faces'],[coords[i] for i in ids],normals,clearance,anchors,surface=tree,flip=body.matrix_world.determinant()<0,hug=scene.rbx_cage_hug if helper_targets else 1.,anchor_weight=1e4 if pinned is not None else 20.,free=head_ears(source['vertices']) if part=='Head' else (),lift_rounds=4 if part.endswith('Hand') else 1)
+                contacts=0
             vertices=[];groups=[]
             for point in projected:
                 location,normal,index,distance=tree.find_nearest(point)
@@ -851,7 +1366,7 @@ def build_preview(context, whole=False, transient=False):
                     vertices.append(skin_to_rest(point,skin,rig));groups.append(skin)
                 else:
                     vertices.append(point)
-            cage_mesh=bpy.data.meshes.new('_RBX Fitted '+part);cage_mesh.from_pydata(vertices,[],source['faces']);cage_mesh.update()
+            cage_mesh=bpy.data.meshes.new('_RBX Fitted '+part);cage_mesh.from_pydata(vertices,[],source['faces']);cage_mesh.shade_smooth();cage_mesh.update()
             for name,values in source['uv_layers'].items():
                 layer=cage_mesh.uv_layers.new(name=name)
                 if len(layer.data)!=len(values):raise ValueError('Template cage UV loop count changed')
@@ -1273,6 +1788,54 @@ class RBXSUITE_OT_cage_restore(bpy.types.Operator):
         if wire:delete_mesh_object(wire)
         s.rbx_cage_backups.clear();return {'FINISHED'}
 
+class RBXSUITE_OT_cage_add_helpers(bpy.types.Operator):
+    bl_idname='rbx_suite.cage_add_helpers'
+    bl_label='Add Helpers'
+    bl_description='Place cage helpers on the body: joint rings, eye and mouth outlines, nose and hand points. Move, rotate or scale them, then Fit Cage'
+    bl_options={'REGISTER','UNDO'}
+    def execute(self,context):
+        from .cage_helpers import create_helpers
+        body=cage_body(context.scene)
+        if not body:
+            self.report({'ERROR'},'Choose the body mesh first');return {'CANCELLED'}
+        if context.object and context.object.mode!='OBJECT':bpy.ops.object.mode_set(mode='OBJECT')
+        parts=[]
+        try:
+            parts=build_preview(context,whole=True,transient=True,use_helpers=False)
+            context.view_layer.update()
+            graph=context.evaluated_depsgraph_get()
+            fitted={}
+            for obj in parts:
+                evaluated=obj.evaluated_get(graph)
+                fitted[obj['rbx_cage_part']]=[evaluated.matrix_world@v.co for v in evaluated.data.vertices]
+            from mathutils.bvhtree import BVHTree
+            evaluated=body.evaluated_get(graph);mesh=evaluated.to_mesh()
+            try:
+                surface=BVHTree.FromPolygons([body.matrix_world@v.co for v in mesh.vertices],[tuple(f.vertices) for f in mesh.polygons])
+            finally:
+                evaluated.to_mesh_clear()
+            points=[p for values in fitted.values() for p in values]
+            height=max(p.z for p in points)-min(p.z for p in points)
+            if body.matrix_world.determinant()<0:surface=None  # mirrored body: normals point inward
+            made=create_helpers(context,body,fitted,surface,height*context.scene.rbx_cage_clearance)
+        except Exception as exc:
+            self.report({'ERROR'},str(exc));return {'CANCELLED'}
+        finally:
+            for obj in parts:delete_mesh_object(obj)
+        self.report({'INFO'},f'Placed {len(made)} helpers')
+        return {'FINISHED'}
+
+
+class RBXSUITE_OT_cage_remove_helpers(bpy.types.Operator):
+    bl_idname='rbx_suite.cage_remove_helpers'
+    bl_label='Remove Helpers'
+    bl_description='Delete this body\'s cage helpers. Fit Cage then places the cage automatically'
+    bl_options={'REGISTER','UNDO'}
+    def execute(self,context):
+        from .cage_helpers import remove_helpers
+        remove_helpers(context.scene,cage_body(context.scene));return {'FINISHED'}
+
+
 class RBXSUITE_PT_caging(bpy.types.Panel):
     bl_label='Caging';bl_idname='RBXSUITE_PT_caging';bl_space_type='VIEW_3D';bl_region_type='UI';bl_category='Roblox';bl_order=3;bl_options={'DEFAULT_CLOSED'}
     def draw_header(self,context):self.layout.label(text='',icon='MOD_MESHDEFORM')
@@ -1283,12 +1846,22 @@ class RBXSUITE_PT_caging(bpy.types.Panel):
         row.prop(scene,'rbx_cage_body',text='Body')
         row.operator('rbx_suite.cage_body',text='',icon='EYEDROPPER')
         body=cage_body(scene)
-        row=layout.row(align=True)
-        row.enabled=bool(body)
+        from .cage_helpers import helpers
+        placed=helpers(scene,body) if body else []
         wire = fitted_wire(scene)
         editing = wire is not None and context.edit_object == wire
-        row.operator('rbx_suite.edit_cage_edges',text='Finish Guides' if editing else 'Edit Cage Guides',icon='EDITMODE_HLT')
+        col=layout.column(align=True)
+        col.enabled=bool(body)
+        row=col.row(align=True)
+        row.operator('rbx_suite.cage_add_helpers',text='Reset Helpers' if placed else 'Add Helpers',icon='EMPTY_AXIS')
+        if placed:row.operator('rbx_suite.cage_remove_helpers',text='',icon='X')
+        row.prop(scene,'rbx_cage_helper_mirror',text='',icon='MOD_MIRROR')
+        if placed:col.prop(scene,'rbx_cage_hug',slider=True)
+        col.prop(scene,'rbx_cage_clearance',text='Offset',slider=True)
+        row=layout.row(align=True)
+        row.enabled=bool(body)
         if not wire:row.operator('rbx_suite.cage_fit',icon='MOD_SHRINKWRAP')
+        else:row.operator('rbx_suite.edit_cage_edges',text='Finish Editing' if editing else 'Edit Cage',icon='EDITMODE_HLT')
         if editing:
             row=layout.row(align=True)
             row.operator('rbx_suite.cage_stroke',text='Redraw Joint',icon='GREASEPENCIL')
@@ -1356,10 +1929,11 @@ def draw_guides():
 
 from .cage_contours import RBXSUITE_OT_cage_stroke
 
-CLASSES=(RBXSUITE_OT_edit_cage_edges,RBXSUITE_OT_cage_sculpt,RBXSUITE_OT_cage_displace,RBXSUITE_OT_cage_stroke,RBXSUITE_PG_cage_guide,RBXSUITE_PG_cage_backup,RBXSUITE_UL_cage_guides,RBXSUITE_OT_cage_guide,RBXSUITE_OT_cage_body,RBXSUITE_OT_cage_place,RBXSUITE_OT_cage_fit,RBXSUITE_OT_cage_discard,RBXSUITE_OT_cage_apply,RBXSUITE_OT_cage_restore,RBXSUITE_PT_caging)
+CLASSES=(RBXSUITE_OT_cage_add_helpers,RBXSUITE_OT_cage_remove_helpers,RBXSUITE_OT_edit_cage_edges,RBXSUITE_OT_cage_sculpt,RBXSUITE_OT_cage_displace,RBXSUITE_OT_cage_stroke,RBXSUITE_PG_cage_guide,RBXSUITE_PG_cage_backup,RBXSUITE_UL_cage_guides,RBXSUITE_OT_cage_guide,RBXSUITE_OT_cage_body,RBXSUITE_OT_cage_place,RBXSUITE_OT_cage_fit,RBXSUITE_OT_cage_discard,RBXSUITE_OT_cage_apply,RBXSUITE_OT_cage_restore,RBXSUITE_PT_caging)
 def register():
-    from . import cage_drag
+    from . import cage_drag, cage_helpers
     cage_drag.register()
+    cage_helpers.register()
     global _handle
     for cls in CLASSES:bpy.utils.register_class(cls)
     bpy.types.Scene.rbx_cage_guides=CollectionProperty(type=RBXSUITE_PG_cage_guide);bpy.types.Scene.rbx_cage_guide_index=IntProperty(default=0,min=0)
@@ -1370,15 +1944,18 @@ def register():
     bpy.types.Scene.rbx_cage_part=EnumProperty(items=[('ALL','All Parts','')]+[(n,n,'') for n in a.PARTS],default='ALL')
     if not bpy.app.background:
         _handle=bpy.types.SpaceView3D.draw_handler_add(draw_guides,(),'WINDOW','POST_PIXEL')
+    bpy.types.Scene.rbx_cage_helper_mirror=BoolProperty(name='Mirror Helpers',description='Moving a left or right helper moves its partner on the other side',default=True)
+    bpy.types.Scene.rbx_cage_hug=FloatProperty(name='Hug Surface',description='How closely the cage follows the body between helpers. 0 keeps the template shape, 1 hugs the body',default=1.,min=0,max=1)
     bpy.types.Scene.rbx_cage_clearance=FloatProperty(name='Clearance',description='Surface offset as a fraction of body height',default=.002,min=0,max=.02,precision=4)
 def unregister():
-    from . import cage_drag
+    from . import cage_drag, cage_helpers
     cage_drag.unregister()
+    cage_helpers.unregister()
     global _handle
     if _handle is not None:bpy.types.SpaceView3D.draw_handler_remove(_handle,'WINDOW');_handle=None
     if hasattr(bpy.data,'scenes'):
         for scene in bpy.data.scenes:discard(scene)
-    for name in ('rbx_cage_body','rbx_cage_guides','rbx_cage_guide_index','rbx_cage_backups','rbx_cage_part','rbx_cage_clearance','rbx_cage_landmark','rbx_cage_guide_mirror'):
+    for name in ('rbx_cage_body','rbx_cage_guides','rbx_cage_guide_index','rbx_cage_backups','rbx_cage_part','rbx_cage_clearance','rbx_cage_landmark','rbx_cage_guide_mirror','rbx_cage_helper_mirror','rbx_cage_hug'):
         if hasattr(bpy.types.Scene,name):delattr(bpy.types.Scene,name)
     for cls in reversed(CLASSES):
         if getattr(cls,'is_registered',False):bpy.utils.unregister_class(cls)
