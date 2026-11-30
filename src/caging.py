@@ -423,6 +423,50 @@ def outer_head_triangles(triangles, coords):
     return [tri for tri in triangles if components[tri[0]]==main]
 
 
+class _Regions:
+    def __init__(self, values):
+        from types import SimpleNamespace
+        self.data = [SimpleNamespace(value=v) for v in values]
+
+
+def cage_regions(body, mesh, rig):
+    """Split the body for caging the way Roblox does: at the rig's joints.
+
+    Each face goes to the body part whose bone (or a child such as a finger or
+    the jaw) has the most skin weight on it. Returns None when the rig cannot
+    tell every part apart, so the painted body regions are used instead."""
+    if not rig or rig.type != 'ARMATURE' or not body.vertex_groups:
+        return None
+    def owner(name):
+        bone = rig.data.bones.get(name)
+        while bone:
+            if bone.name in a.PARTS:
+                return bone.name
+            if bone.name in ('HeadBase', 'DynamicHead'):
+                return 'Head'
+            bone = bone.parent
+        return None
+    group_part = {g.index: owner(g.name) for g in body.vertex_groups}
+    vertex_part = []
+    for vertex in mesh.vertices:
+        totals = {}
+        for g in vertex.groups:
+            part = group_part.get(g.group)
+            if part and g.weight > 0:
+                totals[part] = totals.get(part, 0)+g.weight
+        vertex_part.append(max(totals, key=totals.get) if totals else None)
+    if len({p for p in vertex_part if p}) < len(a.PARTS):
+        return None
+    values = []
+    for poly in mesh.polygons:
+        counts = {}
+        for i in poly.vertices:
+            if vertex_part[i]:
+                counts[vertex_part[i]] = counts.get(vertex_part[i], 0)+1
+        values.append(a.PARTS.index(max(counts, key=counts.get))+1 if counts else 0)
+    return _Regions(values)
+
+
 def repair_wire_clearance(context, wire, parts):
     """Resolve sampled penetrations on the welded surface in its displayed pose."""
     body = cage_body(context.scene)
@@ -436,7 +480,7 @@ def repair_wire_clearance(context, wire, parts):
     margin = height*context.scene.rbx_cage_clearance
     tolerance = max(height*.00015, 1e-8)
     flip = target.matrix_world.to_3x3().determinant()<0
-    attr = mesh.attributes.get(a.REGION)
+    attr = cage_regions(body, mesh, wire.parent) or mesh.attributes.get(a.REGION)
     split = cage_part(body)
     by_region = {}
     for tri in mesh.loop_triangles:
@@ -1001,7 +1045,7 @@ def build_preview(context, whole=False, transient=False):
     try:
         context.view_layer.update()
         dg=context.evaluated_depsgraph_get();mesh=bpy.data.meshes.new_from_object(body.evaluated_get(dg),preserve_all_data_layers=True,depsgraph=dg)
-        attr=mesh.attributes.get(a.REGION)
+        attr=(cage_regions(body,mesh,rig) if not scene.get('_rbx_cage_painted_regions') else None) or mesh.attributes.get(a.REGION)
         split_part=next((part for part in a.PARTS if body.name.casefold()==(part+'_Geo').casefold()),None)
         if not split_part and (not attr or len(attr.data)!=len(mesh.polygons)):
             raise ValueError('Assign body regions in Export Avatar, or choose a named body part such as Head_Geo')
