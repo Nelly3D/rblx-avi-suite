@@ -600,6 +600,51 @@ def repair_wire_clearance(context, wire, parts):
         part['_rbx_cage_contacts'] = after[key]
 
 
+def shrink_wire(context, wire, parts):
+    """Fit the welded cage from outside in, in its displayed pose."""
+    from .cage_shrink import inflate_fit
+    body = cage_body(context.scene)
+    context.view_layer.update()
+    target = body.evaluated_get(context.evaluated_depsgraph_get())
+    mesh = target.data
+    mesh.calc_loop_triangles()
+    coords = [target.matrix_world @ v.co for v in mesh.vertices]
+    height = max(p.z for p in coords)-min(p.z for p in coords)
+    clearance = height*context.scene.rbx_cage_clearance
+    rig = wire.parent
+    transforms = []
+    for vertex in wire.data.vertices:
+        matrix = wire.matrix_world.copy()
+        if rig and rig.data.pose_position!='REST' and vertex.groups:
+            influences = {wire.vertex_groups[g.group].name:g.weight for g in vertex.groups}
+            matrix = matrix @ skin_matrix(influences,rig)
+        transforms.append(matrix)
+    points = [matrix@v.co for matrix,v in zip(transforms,wire.data.vertices)]
+    faces = [tuple(face.vertices) for face in wire.data.polygons]
+    attr = mesh.attributes.get(a.REGION)
+    split = cage_part(body)
+    body_parts = [None]*len(coords)
+    for poly in mesh.polygons:
+        value = attr.data[poly.index].value if attr else 0
+        part = split or (a.PARTS[value-1] if 0<value<=len(a.PARTS) else None)
+        for index in poly.vertices:
+            body_parts[index] = part
+    mapping = json.loads(wire['_rbx_cage_fitted_wire'])
+    owner = {}
+    for part,indices in mapping.items():
+        for index in indices:
+            owner.setdefault(index,set()).add(part)
+    face_parts = []
+    for face in faces:
+        shared = set.intersection(*(owner[i] for i in face))
+        face_parts.append(next(iter(shared)) if len(shared)==1 else (sorted(shared)[0] if shared else None))
+    fitted, outside = inflate_fit(points, faces, coords, body_parts, face_parts, clearance)
+    for vertex,point,matrix in zip(wire.data.vertices,fitted,transforms):
+        vertex.co = matrix.inverted_safe()@point
+    wire.data.update()
+    wire['_rbx_cage_outside'] = outside
+
+
 def join_preview(context, parts):
     scene = context.scene
     coords, faces, groups, mapping = shared_wire_data(parts)
@@ -642,6 +687,7 @@ def join_preview(context, parts):
     obj.data.update()
     # Resolve clearance last so joint snapping cannot push faces back into the body.
     repair_wire_clearance(context,obj,parts)
+    shrink_wire(context,obj,parts)
     for part in parts:
         part.hide_set(True)
     return obj
