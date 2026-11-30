@@ -7,6 +7,12 @@ cage bridges gaps such as thumb webbing, armpits and the crotch instead of
 diving into them, and smoothing keeps the template's edge spacing.
 """
 import json
+# Lowest Laplacian stiffness reached in the last fitting rounds.
+MIN_STIFFNESS = .3
+# Pull toward body surfaces that face away from a cage point (the far side of a thin part).
+FACING_AWAY = 0.
+# How much a face lift spreads to neighbouring points.
+SPREAD = .5
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
@@ -154,7 +160,7 @@ def radial_fit(points, faces, tree, body_points, clearance, axis=True, anchors=(
     return result
 
 
-def conform_fit(points, faces, body_coords, body_normals, clearance, anchors=None, iterations=12, surface=None, flip=False, hug=1., anchor_weight=20.):
+def conform_fit(points, faces, body_coords, body_normals, clearance, anchors=None, iterations=12, surface=None, flip=False, hug=1., anchor_weight=20., free=(), lift_rounds=1):
     """Non-rigid registration of a template cage onto a body part.
 
     Each round pulls cage points toward the body surface (cage -> body) and
@@ -191,7 +197,7 @@ def conform_fit(points, faces, body_coords, body_normals, clearance, anchors=Non
     body_tree.balance()
     offset = [body[k]+Vector(body_normals[k])*clearance for k in range(len(body))]
     for step in range(iterations):
-        stiffness = max(30.*(.6**step), 1.5)
+        stiffness = max(30.*(.6**step), MIN_STIFFNESS)
         cage_tree = KDTree(count)
         for i in range(count):
             cage_tree.insert(Vector(X[i]), i)
@@ -202,13 +208,15 @@ def conform_fit(points, faces, body_coords, body_normals, clearance, anchors=Non
         current = [Vector(X[i]) for i in range(count)]
         cnormals = _normals(current, faces)
         for i in range(count):
+            if i in free:
+                continue
             if surface is not None:
                 hit, normal, _, _ = surface.find_nearest(current[i])
                 if hit is not None:
                     if flip:
                         normal = -normal
                     # Facing-away hits (the far side of a thin part) count less.
-                    w = (1. if normal.dot(cnormals[i]) > .2 else .3)*hug
+                    w = (1. if normal.dot(cnormals[i]) > .2 else FACING_AWAY)*hug
                     target[i] += np.array(tuple(hit+normal*clearance))*w
                     weight[i] += w
                 continue
@@ -221,6 +229,8 @@ def conform_fit(points, faces, body_coords, body_normals, clearance, anchors=Non
         pulls = {}
         for k in range(len(body)):
             _, i, _ = cage_tree.find(body[k])
+            if i in free:
+                continue
             if Vector(body_normals[k]).dot(cnormals[i]) <= .2:
                 continue
             excess = (offset[k]-current[i]).dot(cnormals[i])
@@ -236,8 +246,74 @@ def conform_fit(points, faces, body_coords, body_normals, clearance, anchors=Non
         A = W+stiffness*LtL
         B = target+stiffness*(L.T@delta)
         X = np.linalg.solve(A+np.eye(count)*1e-9, B)
-    result = [Vector(X[i]) for i in range(count)]
+    result = _unfold([Vector(X[i]) for i in range(count)], points, faces, neighbors,
+                     set(anchors) if anchor_weight >= 1e3 else set())
+    if surface is not None:
+        # Free points (ear tabs) kept the template layout; now lay them flat on the body.
+        for i in free:
+            hit, normal, _, _ = surface.find_nearest(result[i])
+            if hit is not None:
+                result[i] = hit+(-normal if flip else normal)*clearance
+        result = _lift_faces(result, faces, neighbors, surface, clearance, flip, (set(anchors) if anchor_weight >= 1e3 else set()) | set(free), lift_rounds)
     if anchor_weight >= 1e3:
         for i, point in anchors.items():
             result[i] = Vector(point)
     return result
+
+
+def _lift_faces(points, faces, neighbors, surface, clearance, flip, fixed, rounds=1):
+    """Lift faces whose middle dips into the body (a flat face over a curved
+    surface), as a smooth offset so the cage stays close without bumps."""
+    points = [p.copy() for p in points]
+    for _ in range(rounds):
+        normals = _normals(points, faces)
+        need = [0.]*len(points)
+        for face in faces:
+            corners = [points[i] for i in face]
+            middle = sum(corners, Vector())/len(corners)
+            samples = [middle]+[(a+b)*.5 for a, b in zip(corners, corners[1:]+corners[:1])]
+            normal = _face_normal(points, face)
+            for sample in samples:
+                hit, hit_normal, _, _ = surface.find_nearest(sample)
+                if hit is None:
+                    continue
+                if flip:
+                    hit_normal = -hit_normal
+                if hit_normal.dot(normal) < .3:
+                    continue
+                depth = clearance-(sample-hit).dot(hit_normal)
+                if depth > 1e-6:
+                    for i in face:
+                        need[i] = max(need[i], depth)
+        if not any(need):
+            break
+        # Spread a little so neighbouring points rise together.
+        need = [max(need[i], SPREAD*sum(need[j] for j in neighbors[i])/len(neighbors[i]) if neighbors[i] else 0.)
+                for i in range(len(points))]
+        for i, value in enumerate(need):
+            if value and i not in fixed:
+                points[i] = points[i]+normals[i]*value
+    return points
+
+
+def _unfold(points, start, faces, neighbors, fixed, rounds=30):
+    """Relax points around faces that flipped over while hugging the body
+    (a template bump pressed onto a flat area), until no face is folded."""
+    points = [p.copy() for p in points]
+    reference = [_face_normal(start, face) for face in faces]
+    for _ in range(rounds):
+        folded = {i for face, normal in zip(faces, reference)
+                  if _face_normal(points, face).dot(normal) < .2 for i in face}
+        moving = [i for i in folded if i not in fixed]
+        if not moving:
+            break
+        # Include a ring of neighbours so the fix blends in.
+        area = set(moving)
+        for i in moving:
+            area.update(j for j in neighbors[i] if j not in fixed)
+        for i in area:
+            if neighbors[i]:
+                average = sum((points[j] for j in neighbors[i]), Vector())/len(neighbors[i])
+                points[i] = points[i].lerp(average, .6)
+    return points
+

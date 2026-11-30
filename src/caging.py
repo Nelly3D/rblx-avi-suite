@@ -751,6 +751,7 @@ def join_preview(context, parts):
     coords = symmetric_coords(coords, mapping)
     mesh = bpy.data.meshes.new('Avatar Cage')
     mesh.from_pydata(coords, [], faces)
+    mesh.shade_smooth()
     obj = bpy.data.objects.new('Avatar Cage', mesh)
     scene.collection.objects.link(obj)
     obj['_rbx_cage_preview'] = True
@@ -789,7 +790,7 @@ def join_preview(context, parts):
             vertex.co = matrix.inverted_safe() @ (hit+normal*margin)
     obj.data.update()
     # Resolve clearance last so joint snapping cannot push faces back into the body.
-    repair_wire_clearance(context,obj,parts)
+    # Clearance is handled per part by conform_fit (face lift), so no extra repair pass here.
     # Clearance repair works per point; restore exact left/right symmetry afterwards.
     for vertex, point in zip(obj.data.vertices, symmetric_coords([v.co.copy() for v in obj.data.vertices], mapping)):
         vertex.co = point
@@ -1137,6 +1138,68 @@ def _rim(center, front, template_loop, coords, normals, candidates, radius, clea
     return result
 
 
+# Template ear tabs: the body rarely has matching ears, so they keep the
+# template's layout while fitting and are then laid flat on the head.
+EARS = (45, 46, 47, 51, 52, 118, 119)
+
+
+def head_ears(template):
+    ears = set(EARS)
+    for i in EARS:
+        x, y, z = template[i]
+        ears.add(min(range(len(template)), key=lambda j: (template[j][0]+x)**2+(template[j][1]-y)**2+(template[j][2]-z)**2))
+    return ears
+
+
+def _eye_opening(center, front, template_loop, coords, triangles, piece, spacing, clearance):
+    """Fit a template eye loop around the part of the eye that shows between the lids.
+
+    Rays from the front find where the eye piece is visible; the template loop
+    keeps its own shape, is fitted to that visible area and laid on the first
+    surface the rays meet (eyelid or eye), so it never sinks into the socket."""
+    from mathutils.bvhtree import BVHTree
+    if not piece:
+        return None
+    used = sorted({v for t in triangles for v in t})
+    remap = {v: k for k, v in enumerate(used)}
+    tree = BVHTree.FromPolygons([coords[v] for v in used], [[remap[v] for v in t] for t in triangles])
+    eye_faces = {k for k, t in enumerate(triangles) if all(v in piece for v in t)}
+    up = Vector((0, 0, 1))
+    side = up.cross(front).normalized()
+    up = front.cross(side).normalized()
+    reach = spacing*.6
+    start = center+front*spacing*3
+    seen = []
+    steps = 40
+    for a in range(-steps, steps+1):
+        for b in range(-steps, steps+1):
+            u, w = a/steps*reach, b/steps*reach
+            hit, _, face, _ = tree.ray_cast(start+side*u+up*w, -front, spacing*6)
+            if hit is not None and face in eye_faces:
+                seen.append((u, w))
+    if len(seen) < 8:
+        return None
+    us, ws = [u for u, _ in seen], [w for _, w in seen]
+    middle = Vector(((min(us)+max(us))*.5, (min(ws)+max(ws))*.5))
+    half = Vector(((max(us)-min(us))*.5, (max(ws)-min(ws))*.5))
+    tcenter = sum(template_loop, Vector())/len(template_loop)
+    offsets = [Vector(((p-tcenter).dot(side), (p-tcenter).dot(up))) for p in template_loop]
+    tu = max(abs(o.x) for o in offsets) or 1.
+    tw = max(abs(o.y) for o in offsets) or 1.
+    result = []
+    for o in offsets:
+        # Sit just outside the visible eye so the lid edge stays inside the loop.
+        u = middle.x+o.x/tu*half.x*1.1
+        w = middle.y+o.y/tw*half.y*1.15
+        hit, normal, _, _ = tree.ray_cast(start+side*u+up*w, -front, spacing*6)
+        if hit is None:
+            return None
+        if normal.dot(front) < 0:
+            normal = -normal
+        result.append(hit+normal*clearance)
+    return result
+
+
 def auto_face_rims(rig, triangles, coords, mesh, body, initial, clearance, whole=()):
     """Snap the template's eye and mouth loops onto the model's eye and lip openings."""
     eyes = {side: _face_bone(rig, ('eye',), side) for side in ('L', 'R')}
@@ -1177,18 +1240,25 @@ def auto_face_rims(rig, triangles, coords, mesh, body, initial, clearance, whole
             piece.add(v)
             stack.extend(links[v]-seen)
         middle = sum((coords[v] for v in piece), Vector())/len(piece)
-        pieces.append((middle, sum((coords[v]-middle).length for v in piece)/len(piece)))
+        pieces.append((middle, sum((coords[v]-middle).length for v in piece)/len(piece), piece))
     widths = {'L': spacing*.3, 'R': spacing*.3}
+    eye_pieces = {}
     for side in ('L', 'R'):
         sign = 1 if eyes[side].x >= (eyes['L'].x+eyes['R'].x)*.5 else -1
-        nearby = [(c, r) for c, r in pieces if (c-eyes[side]).length < spacing and (c.x-(eyes['L'].x+eyes['R'].x)*.5)*sign > 0]
+        nearby = [item for item in pieces if (item[0]-eyes[side]).length < spacing and (item[0].x-(eyes['L'].x+eyes['R'].x)*.5)*sign > 0]
         if nearby:
-            eyes[side], widths[side] = min(nearby, key=lambda item: (item[0]-eyes[side]).length)
-    openings = [('EYE_L', eyes['L'], spacing*.45, widths['L']), ('EYE_R', eyes['R'], spacing*.45, widths['R'])]
+            eyes[side], widths[side], eye_pieces[side] = min(nearby, key=lambda item: (item[0]-eyes[side]).length)
+    anchors = {}
+    openings = []
+    for key, side in (('EYE_L', 'L'), ('EYE_R', 'R')):
+        rim = _eye_opening(eyes[side], front, [initial[i] for i in HEAD_GUIDES[key][1]], coords, list(whole) or list(triangles), eye_pieces.get(side), spacing, clearance)
+        if rim:
+            anchors.update(zip(HEAD_GUIDES[key][1], rim))
+        else:
+            openings.append((key, eyes[side], spacing*.45, widths[side]))
     if upper and lower:
         width = (corners[0]-corners[1]).length if all(corners) else spacing
         openings.append(('MOUTH', (upper+lower)*.5, width*.75, width*.5))
-    anchors = {}
     for key, guess, radius, half in openings:
         loop = HEAD_GUIDES[key][1]
         template_loop = [initial[i] for i in loop]
@@ -1286,7 +1356,7 @@ def build_preview(context, whole=False, transient=False, use_helpers=True):
                 normal_matrix=body.matrix_world.to_3x3().inverted_safe().transposed()
                 normals=[(normal_matrix@mesh.vertices[i].normal).normalized() for i in ids]
                 if body.matrix_world.determinant()<0:normals=[-n for n in normals]
-                projected=conform_fit(initial,source['faces'],[coords[i] for i in ids],normals,clearance,anchors,surface=tree,flip=body.matrix_world.determinant()<0,hug=scene.rbx_cage_hug if helper_targets else 1.,anchor_weight=1e4 if pinned is not None else 20.)
+                projected=conform_fit(initial,source['faces'],[coords[i] for i in ids],normals,clearance,anchors,surface=tree,flip=body.matrix_world.determinant()<0,hug=scene.rbx_cage_hug if helper_targets else 1.,anchor_weight=1e4 if pinned is not None else 20.,free=head_ears(source['vertices']) if part=='Head' else (),lift_rounds=4 if part.endswith('Hand') else 1)
                 contacts=0
             vertices=[];groups=[]
             for point in projected:
@@ -1296,7 +1366,7 @@ def build_preview(context, whole=False, transient=False, use_helpers=True):
                     vertices.append(skin_to_rest(point,skin,rig));groups.append(skin)
                 else:
                     vertices.append(point)
-            cage_mesh=bpy.data.meshes.new('_RBX Fitted '+part);cage_mesh.from_pydata(vertices,[],source['faces']);cage_mesh.update()
+            cage_mesh=bpy.data.meshes.new('_RBX Fitted '+part);cage_mesh.from_pydata(vertices,[],source['faces']);cage_mesh.shade_smooth();cage_mesh.update()
             for name,values in source['uv_layers'].items():
                 layer=cage_mesh.uv_layers.new(name=name)
                 if len(layer.data)!=len(values):raise ValueError('Template cage UV loop count changed')
@@ -1875,7 +1945,7 @@ def register():
     if not bpy.app.background:
         _handle=bpy.types.SpaceView3D.draw_handler_add(draw_guides,(),'WINDOW','POST_PIXEL')
     bpy.types.Scene.rbx_cage_helper_mirror=BoolProperty(name='Mirror Helpers',description='Moving a left or right helper moves its partner on the other side',default=True)
-    bpy.types.Scene.rbx_cage_hug=FloatProperty(name='Hug Surface',description='How closely the cage follows the body between helpers. 0 keeps the template shape, 1 hugs the body',default=.2,min=0,max=1)
+    bpy.types.Scene.rbx_cage_hug=FloatProperty(name='Hug Surface',description='How closely the cage follows the body between helpers. 0 keeps the template shape, 1 hugs the body',default=1.,min=0,max=1)
     bpy.types.Scene.rbx_cage_clearance=FloatProperty(name='Clearance',description='Surface offset as a fraction of body height',default=.002,min=0,max=.02,precision=4)
 def unregister():
     from . import cage_drag, cage_helpers

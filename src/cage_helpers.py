@@ -110,6 +110,41 @@ def create_helpers(context, body, fitted, surface=None, clearance=0.):
                 if first in positions and second in positions:
                     shared = (positions[first]+positions[second])*.5
                     positions[first] = positions[second] = shared
+        if surface is not None and key.startswith('RING:'):
+            # Lay each ring point on the limb surface, cast outward from the ring's centre
+            # so it lands on its own limb (not the other leg or the torso).
+            middle = sum(positions.values(), Vector())/len(positions)
+            for pin, point in positions.items():
+                direction = point-middle
+                if direction.length_squared < 1e-12:
+                    continue
+                hit, normal, _, _ = surface.ray_cast(middle, direction.normalized(), direction.length*3)
+                if hit is not None:
+                    if normal.dot(direction) < 0:
+                        normal = -normal
+                    positions[pin] = hit+normal*clearance
+            # The ring's straight edges cut the curved limb; lift points until edge middles clear it too.
+            half = len(pins)//2
+            loop = pins[:half]
+            for _ in range(4):
+                lifted = False
+                for a, b in zip(loop, loop[1:]+loop[:1]):
+                    middle_point = (positions[a]+positions[b])*.5
+                    hit, normal, _, _ = surface.find_nearest(middle_point)
+                    if hit is None:
+                        continue
+                    if normal.dot(middle_point-middle) < 0:
+                        normal = -normal
+                    deficit = clearance-(middle_point-hit).dot(normal)
+                    if deficit > 1e-6:
+                        lifted = True
+                        for pin in (a, b):
+                            outward = (positions[pin]-middle).normalized()
+                            positions[pin] = positions[pin]+outward*deficit
+                if not lifted:
+                    break
+            for first, second in zip(pins[:half], pins[half:]):
+                positions[second] = positions[first]
         if surface is not None:
             for pin, point in positions.items():
                 hit, normal, _, _ = surface.find_nearest(point)
