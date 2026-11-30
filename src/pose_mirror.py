@@ -219,6 +219,7 @@ class RBXSUITE_OT_mirror_pose(MirrorSettingsUI, bpy.types.Operator):
 # Pose menu labels. Keep them here so they are easy to rename.
 FLIP_CURRENT_LABEL = 'Flip Pose to Other Side'
 FLIP_ALL_LABEL = 'Flip All Poses to Other Side'
+GO_TO_LABEL = 'Go to Other Side Pose'
 AUTO_FLIP_LABEL = 'Auto Flip to Other Side'
 
 
@@ -329,7 +330,7 @@ def flip_single(operator, context, source_name):
         return {'CANCELLED'}
     try:
         (_, target, _), = flip_poses(context, scene, body, animation, pairs, frames,
-                                     [(source_name, target_name)])
+                                     [(source_name, target_name)], jump=False)
     except Exception as error:
         return report_failure(operator, error)
     operator.report({'INFO'}, f'Mirrored to {pose_list.pose_label(target_name)} on frame {target}')
@@ -367,7 +368,7 @@ class RBXSUITE_OT_flip_current_pose(bpy.types.Operator):
     bl_idname = 'rbx_suite.flip_current_pose'
     bl_label = FLIP_CURRENT_LABEL
     bl_description = ('Flip the facial pose shown at the playhead into its matching pose '
-                      'on the other side, then jump to it')
+                      'on the other side. The playhead stays on this pose')
     bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
@@ -383,6 +384,32 @@ class RBXSUITE_OT_flip_current_pose(bpy.types.Operator):
             self.report({'WARNING'}, f'{pose_list.pose_label(name)} has no pose on the other side')
             return {'CANCELLED'}
         return flip_single(self, context, name)
+
+
+class RBXSUITE_OT_go_to_counterpart(bpy.types.Operator):
+    bl_idname = 'rbx_suite.go_to_counterpart'
+    bl_label = GO_TO_LABEL
+    bl_description = 'Move the playhead to the matching pose on the other side'
+    bl_options = {'REGISTER'}
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'POSE'
+
+    def execute(self, context):
+        name = current_pose_name(context)
+        target = counterpart(name) if name else None
+        try:
+            _, body = selected_pair(context)
+        except ValueError as error:
+            self.report({'WARNING'}, str(error))
+            return {'CANCELLED'}
+        frames = {pose: frame for frame, _, pose in pose_data.entries(body)}
+        if not target or target not in frames:
+            self.report({'WARNING'}, 'Move the playhead to a sided pose whose other side exists')
+            return {'CANCELLED'}
+        context.scene.frame_set(frames[target])
+        return {'FINISHED'}
 
 
 class RBXSUITE_OT_flip_all_poses(bpy.types.Operator):
@@ -488,6 +515,7 @@ class _MenuSelf:
 def draw_flip_items(layout):
     layout.separator()
     layout.operator('rbx_suite.flip_current_pose', icon='ARROW_LEFTRIGHT')
+    layout.operator('rbx_suite.go_to_counterpart', icon='FRAME_NEXT')
     layout.operator('rbx_suite.flip_all_poses', text=FLIP_ALL_LABEL, icon='POSE_HLT')
     scene = bpy.context.scene
     if scene is not None and hasattr(scene, 'rbx_auto_flip_poses'):
@@ -548,7 +576,7 @@ def draw_counterpart_menu(menu, context):
 
 CLASSES = (RBXSUITE_PG_mirror_settings, RBXSUITE_PG_mirror_pose_row, RBXSUITE_UL_mirror_poses,
            RBXSUITE_OT_mirror_settings, RBXSUITE_OT_mirror_pose, RBXSUITE_OT_mirror_to_counterpart,
-           RBXSUITE_OT_flip_current_pose, RBXSUITE_OT_flip_all_poses)
+           RBXSUITE_OT_flip_current_pose, RBXSUITE_OT_go_to_counterpart, RBXSUITE_OT_flip_all_poses)
 
 
 # ---------------------------------------------------------------------------
