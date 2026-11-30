@@ -742,24 +742,59 @@ def fit_surface(initial, faces, tree, clearance, anchors, flip):
         if all(acceptable(i,point,warped) for i,point in enumerate(warped)):
             values = warped
             break
-    for _ in range(12):
-        for i, point in enumerate(values):
-            if i in anchors:
+    def surface(point):
+        location, normal, _, _ = tree.find_nearest(point)
+        if location is None:
+            return None, None
+        return location, (-normal if flip else normal)
+
+    def loose(i, point, values):
+        # Only reject folds and extreme stretching; smoothing restores even spacing.
+        for j, length in lengths[i].items():
+            if length<1e-8:
                 continue
-            location, normal, _, _ = tree.find_nearest(point)
+            edge=point-values[j]
+            if not .2*length<=edge.length<=3.*length or edge.dot(initial[i]-initial[j])<=0:
+                return False
+        return True
+
+    free = [i for i in range(len(values)) if i not in anchors]
+    medians = []
+    for i in range(len(values)):
+        rest_edges = sorted(length for length in lengths[i].values() if length>1e-8)
+        medians.append(rest_edges[len(rest_edges)//2] if rest_edges else 0.)
+    # Alternate surface projection with tangential smoothing so the cage follows
+    # strong shape changes (jaw, knees, thumbs) while keeping template spacing.
+    for step in range(40):
+        weight = .35 if step<30 else .15
+        for i in free:
+            point = values[i]
+            location, normal = surface(point)
             if location is None:
                 continue
-            if flip:normal=-normal
-            correction = (location+normal*clearance-point)*.45
-            rest_edges = sorted(length for length in lengths[i].values() if length>1e-8)
-            if rest_edges:
-                limit = rest_edges[len(rest_edges)//2]*.3
-                if correction.length>limit:correction.length=limit
+            correction = location+normal*clearance-point
+            limit = medians[i]*.6
+            if limit and correction.length>limit:
+                correction.length = limit
+            linked = neighbors[i]
+            if linked:
+                average = sum((values[j] for j in linked), Vector())/len(linked)
+                rest = sum((initial[j] for j in linked), Vector())/len(linked)-initial[i]
+                relax = average-point-rest
+                relax -= normal*normal.dot(relax)
+                correction += relax*weight
             for factor in (1.,.5,.25):
                 candidate = point+correction*factor
-                if acceptable(i,candidate,values):
+                if loose(i,candidate,values):
                     values[i]=candidate
                     break
+    # Final pass: nothing may stay inside the surface.
+    for i in free:
+        location, normal = surface(values[i])
+        if location is not None and (values[i]-location).dot(normal)<clearance*.5:
+            candidate = location+normal*clearance
+            if loose(i,candidate,values):
+                values[i] = candidate
     contacts = 0
     for _,point in contact_samples(values,faces):
         location,normal,_,_=tree.find_nearest(point)
