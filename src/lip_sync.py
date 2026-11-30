@@ -363,7 +363,7 @@ def rhubarb_program():
     return path if os.path.isfile(path) else None
 
 
-def download_rhubarb(progress):
+def download_rhubarb(progress, cancelled=lambda: False):
     """Fetch the official Rhubarb release for this platform, keeping only what runs."""
     import shutil
     import tempfile
@@ -387,6 +387,8 @@ def download_rhubarb(progress):
                 chunk = response.read(1 << 20)
                 if not chunk:
                     break
+                if cancelled():
+                    raise Cancelled()
                 out.write(chunk)
                 done += len(chunk)
                 if total:
@@ -415,40 +417,76 @@ def download_rhubarb(progress):
         shutil.copytree(staging, folder)
 
 
-def run_rhubarb(wav, dialog='', english=True):
+class Cancelled(Exception):
+    pass
+
+
+ROSETTA = ('Rhubarb needs Rosetta on this Mac. In Terminal run: '
+           'softwareupdate --install-rosetta --agree-to-license')
+
+
+def run_rhubarb(wav, dialog='', english=True, job=None):
     """Mouth cues [(start seconds, shape)] from Rhubarb for a 16 kHz WAV."""
     import json
     import subprocess
     import tempfile
+    import time
+    job = job if job is not None else {}
     program = rhubarb_program()
-    command = [program, '-f', 'json', '--extendedShapes', 'GHX', '-q',
-               '-r', 'pocketSphinx' if english else 'phonetic', wav]
     with tempfile.TemporaryDirectory() as temp:
+        output = os.path.join(temp, 'cues.json')
+        command = [program, '-f', 'json', '--extendedShapes', 'GHX', '--machineReadable',
+                   '-r', 'pocketSphinx' if english else 'phonetic', '-o', output]
         if dialog.strip():
             script = os.path.join(temp, 'dialog.txt')
             with open(script, 'w', encoding='utf-8') as out:
                 out.write(dialog)
-            command[-1:-1] = ['-d', script]
+            command += ['-d', script]
+        command.append(wav)
         flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
         if sys.platform == 'darwin':
             # Files written by Blender are not quarantined, but clear it anyway.
             subprocess.run(['xattr', '-dr', 'com.apple.quarantine', os.path.dirname(program)],
                            capture_output=True)
         try:
-            done = subprocess.run(command, capture_output=True, text=True, creationflags=flags,
-                                  cwd=os.path.dirname(program), timeout=1800)
+            process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                       text=True, creationflags=flags, cwd=os.path.dirname(program))
         except OSError as error:
             if sys.platform == 'darwin' and error.errno == 86:
-                raise RuntimeError('Rhubarb needs Rosetta on this Mac. In Terminal run: '
-                                   'softwareupdate --install-rosetta --agree-to-license') from None
+                raise RuntimeError(ROSETTA) from None
             raise RuntimeError(f'Could not start Rhubarb: {error}') from None
-        if sys.platform == 'darwin' and done.returncode and 'Bad CPU type' in (done.stderr or ''):
-            raise RuntimeError('Rhubarb needs Rosetta on this Mac. In Terminal run: '
-                               'softwareupdate --install-rosetta --agree-to-license')
-    if done.returncode:
-        message = (done.stderr or done.stdout or '').strip().splitlines()
-        raise RuntimeError('Rhubarb failed: ' + (message[-1] if message else f'exit {done.returncode}'))
-    return [(float(cue['start']), cue['value']) for cue in json.loads(done.stdout)['mouthCues']]
+        job['process'] = process
+        failure = ''
+        last = time.monotonic()
+        # Rhubarb reports progress as one JSON object per line.
+        for line in process.stderr:
+            if job.get('cancel'):
+                break
+            try:
+                event = json.loads(line)
+            except ValueError:
+                failure = line.strip() or failure
+                continue
+            if event.get('type') == 'progress':
+                job['status'] = f'Rhubarb is listening: {round(float(event.get("value", 0))*100)}%'
+                last = time.monotonic()
+            elif event.get('type') == 'failure':
+                failure = event.get('reason') or failure
+            if time.monotonic() - last > 600:
+                failure = 'Rhubarb stopped responding'
+                break
+        if job.get('cancel') or failure == 'Rhubarb stopped responding':
+            process.kill()
+        process.wait()
+        if job.get('cancel'):
+            raise Cancelled()
+        if sys.platform == 'darwin' and 'Bad CPU type' in failure:
+            raise RuntimeError(ROSETTA)
+        if process.returncode or not os.path.isfile(output):
+            raise RuntimeError('Rhubarb failed: ' + (failure or f'exit {process.returncode}'))
+        with open(output, encoding='utf-8') as data:
+            cues = json.load(data)['mouthCues']
+    return [(float(cue['start']), cue['value']) for cue in cues]
 
 
 def cue_weights(cues, fps, frames, strength=1.):
@@ -553,8 +591,10 @@ class RBXSUITE_OT_lip_sync(bpy.types.Operator, ImportHelper):
         import tempfile
         import aud
         if _job and _job['state'] == 'RUNNING':
-            self.report({'ERROR'}, 'Rhubarb is still working on the last clip')
-            return {'CANCELLED'}
+            if _job.get('thread') and _job['thread'].is_alive():
+                self.report({'ERROR'}, 'Rhubarb is still working on the last clip. Press Cancel to stop it')
+                return {'CANCELLED'}
+            _set_job('ERROR', 'The last Rhubarb run was interrupted')
         if rhubarb_program() is None and not bpy.app.online_access:
             message = 'Rhubarb needs a one-time download. Turn on Allow Online Access in Preferences > System'
             _set_job('ERROR', message)
@@ -580,14 +620,16 @@ class RBXSUITE_OT_lip_sync(bpy.types.Operator, ImportHelper):
         def work():
             try:
                 if rhubarb_program() is None:
-                    download_rhubarb(lambda text: job.__setitem__('status', text))
-                job['status'] = f'Rhubarb is listening to the clip (about {max(1, round(seconds*1.5))} s)'
-                job['cues'] = run_rhubarb(wav, dialog, english)
+                    download_rhubarb(lambda text: job.__setitem__('status', text), lambda: job.get('cancel'))
+                job['status'] = 'Rhubarb is listening: 0%'
+                job['cues'] = run_rhubarb(wav, dialog, english, job)
+            except Cancelled:
+                job['error'] = 'Cancelled'
             except Exception as error:
                 job['error'] = str(error) or error.__class__.__name__
-        threading.Thread(target=work, daemon=True).start()
-        if not bpy.app.timers.is_registered(_poll_job):
-            bpy.app.timers.register(_poll_job, first_interval=.25)
+        job['thread'] = threading.Thread(target=work, daemon=True)
+        job['thread'].start()
+        _ensure_timer()
         _redraw()
         self.report({'INFO'}, 'Rhubarb started. Progress shows in the Lip Sync panel')
         return {'FINISHED'}
@@ -620,6 +662,12 @@ def _popup(message, icon):
         wm.popup_menu(lambda menu, _context: menu.layout.label(text=message), title='Lip Sync', icon=icon)
 
 
+def _ensure_timer():
+    # Persistent so opening or reverting a file can't strand a running job.
+    if not bpy.app.timers.is_registered(_poll_job):
+        bpy.app.timers.register(_poll_job, first_interval=.25, persistent=True)
+
+
 def _poll_job():
     job = _job
     if not job or job['state'] != 'RUNNING':
@@ -628,6 +676,9 @@ def _poll_job():
     if job['cues'] is None and job['error'] is None:
         return .25
     job['temp'].cleanup()
+    if job['error'] == 'Cancelled':
+        _set_job('ERROR', 'Rhubarb was cancelled')
+        return None
     if job['error']:
         _set_job('ERROR', job['error'])
         _popup(job['error'], 'ERROR')
@@ -656,6 +707,27 @@ def _poll_job():
     note = f' (no {", ".join(missing)} pose)' if missing else ''
     _set_job('DONE', f'Added "{action.name}"{note}')
     return None
+
+
+class RBXSUITE_OT_lip_sync_cancel(bpy.types.Operator):
+    bl_idname = 'rbx_suite.lip_sync_cancel'
+    bl_label = 'Cancel'
+    bl_description = 'Stop the running Rhubarb lip sync'
+
+    def execute(self, context):
+        job = _job
+        if not job or job['state'] != 'RUNNING':
+            return {'CANCELLED'}
+        job['cancel'] = True
+        job['status'] = 'Cancelling Rhubarb'
+        process = job.get('process')
+        if process is not None and process.poll() is None:
+            process.kill()
+        if not (job.get('thread') and job['thread'].is_alive()):
+            _set_job('ERROR', 'Rhubarb was cancelled')
+        _ensure_timer()
+        _redraw()
+        return {'FINISHED'}
 
 
 class RBXSUITE_OT_lip_sync_back(bpy.types.Operator):
@@ -693,11 +765,13 @@ def draw(layout, context):
         row.alert = _job['state'] == 'ERROR'
         icon = {'RUNNING': 'SORTTIME', 'ERROR': 'ERROR', 'DONE': 'CHECKMARK'}[_job['state']]
         row.label(text=_job['status'], icon=icon)
+        if _job['state'] == 'RUNNING':
+            row.operator('rbx_suite.lip_sync_cancel', text='', icon='X')
     if RBXSUITE_OT_lip_sync_back.poll(context):
         body.operator('rbx_suite.lip_sync_back', icon='LOOP_BACK')
 
 
-CLASSES = (RBXSUITE_OT_lip_sync, RBXSUITE_OT_lip_sync_back)
+CLASSES = (RBXSUITE_OT_lip_sync, RBXSUITE_OT_lip_sync_cancel, RBXSUITE_OT_lip_sync_back)
 
 
 def register():
