@@ -42,8 +42,13 @@ def prepare(context, rig, name):
     return curves, duration, neutral, parts, by_bone, missing
 
 
-def prepare_poses(context, rig, requested):
-    """Sample the rig's mapped FACS poses as deltas from Neutral."""
+def prepare_poses(context, rig, requested, resolve_follow=True):
+    """Sample the rig's mapped FACS poses as deltas from Neutral.
+
+    With ``resolve_follow`` the follow mechanism bones are sampled as posed
+    (for live previews that mute their constraints); without it they are left
+    to the rig's own drivers, which suits baking keys onto the controls.
+    """
     from . import pose_preview
     from .facs_keys import authored_pose
 
@@ -59,10 +64,12 @@ def prepare_poses(context, rig, requested):
                    if split_name(key) <= requested}
     frame, subframe = scene.frame_current, scene.frame_subframe
     poses = {}
-    helpers=pose_preview.follow_helpers(rig,{p.name for p in rig.pose.bones})
+    helpers=pose_preview.follow_helpers(rig,{p.name for p in rig.pose.bones}) if resolve_follow else []
 
     def sampled_pose():
         result=pose_preview.pose(rig)
+        if not resolve_follow:
+            return result
         # Resolve the driven follow constraints at each authored pose, then
         # interpolate those transforms with the same weights as the facial bones.
         for bone,matrix in pose_preview.resolved_follow_pose(rig,helpers).items():
@@ -191,8 +198,17 @@ def apply(rig, prepared, elapsed):
 
 
 def apply_weights(rig, neutral, parts, by_bone, weights):
-    for name,sources in by_bone.items():
+    for name,(matrix,properties) in blended(neutral, parts, by_bone, weights).items():
         bone = rig.pose.bones[name]
+        bone.matrix_basis = matrix
+        for prop,value in properties.items():
+            bone[prop] = value
+
+
+def blended(neutral, parts, by_bone, weights):
+    """Basis matrix and custom properties per bone for FACS ``weights``."""
+    result = {}
+    for name,sources in by_bone.items():
         base_position, base_rotation, base_scale = parts[name]
         position, rotation, scale = base_position.copy(), Vector(), base_scale.copy()
         properties = {}
@@ -204,6 +220,5 @@ def apply_weights(rig, neutral, parts, by_bone, weights):
             for prop,value in dp.items():
                 properties[prop] = properties.get(prop,neutral[name][1][prop])+value*weight
         orientation = base_rotation @ Quaternion(rotation,rotation.length) if rotation.length>1e-8 else base_rotation
-        bone.matrix_basis = Matrix.LocRotScale(position,orientation,scale)
-        for prop,value in properties.items():
-            bone[prop] = value
+        result[name] = (Matrix.LocRotScale(position,orientation,scale), properties)
+    return result
