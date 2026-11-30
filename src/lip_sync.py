@@ -373,7 +373,14 @@ def download_rhubarb(progress):
     folder = rhubarb_folder(create=True)
     with tempfile.TemporaryDirectory() as temp:
         archive = os.path.join(temp, 'rhubarb.zip')
-        with urllib.request.urlopen(RHUBARB_URL.format(platform), timeout=60) as response, open(archive, 'wb') as out:
+        try:
+            import ssl
+            import certifi
+            secure = ssl.create_default_context(cafile=certifi.where())
+        except ImportError:
+            secure = None
+        request = urllib.request.Request(RHUBARB_URL.format(platform), headers={'User-Agent': 'RobloxAvatarSuite'})
+        with urllib.request.urlopen(request, timeout=60, context=secure) as response, open(archive, 'wb') as out:
             total = int(response.headers.get('Content-Length') or 0)
             done = 0
             while True:
@@ -423,8 +430,21 @@ def run_rhubarb(wav, dialog='', english=True):
                 out.write(dialog)
             command[-1:-1] = ['-d', script]
         flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
-        done = subprocess.run(command, capture_output=True, text=True, creationflags=flags,
-                              cwd=os.path.dirname(program), timeout=1800)
+        if sys.platform == 'darwin':
+            # Files written by Blender are not quarantined, but clear it anyway.
+            subprocess.run(['xattr', '-dr', 'com.apple.quarantine', os.path.dirname(program)],
+                           capture_output=True)
+        try:
+            done = subprocess.run(command, capture_output=True, text=True, creationflags=flags,
+                                  cwd=os.path.dirname(program), timeout=1800)
+        except OSError as error:
+            if sys.platform == 'darwin' and error.errno == 86:
+                raise RuntimeError('Rhubarb needs Rosetta on this Mac. In Terminal run: '
+                                   'softwareupdate --install-rosetta --agree-to-license') from None
+            raise RuntimeError(f'Could not start Rhubarb: {error}') from None
+        if sys.platform == 'darwin' and done.returncode and 'Bad CPU type' in (done.stderr or ''):
+            raise RuntimeError('Rhubarb needs Rosetta on this Mac. In Terminal run: '
+                               'softwareupdate --install-rosetta --agree-to-license')
     if done.returncode:
         message = (done.stderr or done.stdout or '').strip().splitlines()
         raise RuntimeError('Rhubarb failed: ' + (message[-1] if message else f'exit {done.returncode}'))
@@ -532,53 +552,110 @@ class RBXSUITE_OT_lip_sync(bpy.types.Operator, ImportHelper):
     def start_rhubarb(self, context):
         import tempfile
         import aud
+        if _job and _job['state'] == 'RUNNING':
+            self.report({'ERROR'}, 'Rhubarb is still working on the last clip')
+            return {'CANCELLED'}
         if rhubarb_program() is None and not bpy.app.online_access:
-            self.report({'ERROR'}, 'Rhubarb needs a one-time download. Turn on Allow Online Access in Preferences > System')
+            message = 'Rhubarb needs a one-time download. Turn on Allow Online Access in Preferences > System'
+            _set_job('ERROR', message)
+            self.report({'ERROR'}, message)
             return {'CANCELLED'}
         try:
             sound = aud.Sound(bpy.path.abspath(self.filepath)).resample(16000, False).rechannel(1)
-            self._temp = tempfile.TemporaryDirectory()
-            wav = os.path.join(self._temp.name, 'clip.wav')
+            temp = tempfile.TemporaryDirectory()
+            wav = os.path.join(temp.name, 'clip.wav')
             sound.write(wav, rate=16000, channels=1, format=aud.FORMAT_S16,
                         container=aud.CONTAINER_WAV, codec=aud.CODEC_PCM)
-            self._seconds = sound.length/16000 if sound.length > 0 else len(read_audio(self.filepath))/RATE
+            seconds = sound.length/16000 if sound.length > 0 else len(read_audio(self.filepath))/RATE
         except Exception as error:
-            self.report({'ERROR'}, f'Could not read the audio: {error}')
+            message = f'Could not read the audio: {error}'
+            _set_job('ERROR', message)
+            self.report({'ERROR'}, message)
             return {'CANCELLED'}
-        self._job = {'status': 'Starting Rhubarb', 'cues': None, 'error': None}
-        job = self._job
+        job = _set_job('RUNNING', 'Starting Rhubarb')
+        job.update(cues=None, error=None, temp=temp, seconds=seconds, path=self.filepath,
+                   start=self.start_frame, strength=self.strength, scene=context.scene.name)
         dialog, english = self.dialog, self.english == 'EN'
 
         def work():
             try:
                 if rhubarb_program() is None:
                     download_rhubarb(lambda text: job.__setitem__('status', text))
-                job['status'] = 'Rhubarb is listening to the clip'
+                job['status'] = f'Rhubarb is listening to the clip (about {max(1, round(seconds*1.5))} s)'
                 job['cues'] = run_rhubarb(wav, dialog, english)
             except Exception as error:
                 job['error'] = str(error) or error.__class__.__name__
         threading.Thread(target=work, daemon=True).start()
-        self._timer = context.window_manager.event_timer_add(.25, window=context.window)
-        context.window_manager.modal_handler_add(self)
-        return {'RUNNING_MODAL'}
+        if not bpy.app.timers.is_registered(_poll_job):
+            bpy.app.timers.register(_poll_job, first_interval=.25)
+        _redraw()
+        self.report({'INFO'}, 'Rhubarb started. Progress shows in the Lip Sync panel')
+        return {'FINISHED'}
 
-    def modal(self, context, event):
-        if event.type != 'TIMER':
-            return {'PASS_THROUGH'}
-        job = self._job
-        context.workspace.status_text_set(job['status'])
-        if job['cues'] is None and job['error'] is None:
-            return {'RUNNING_MODAL'}
-        context.window_manager.event_timer_remove(self._timer)
-        context.workspace.status_text_set(None)
-        self._temp.cleanup()
-        if job['error']:
-            self.report({'ERROR'}, job['error'])
-            return {'CANCELLED'}
-        scene = context.scene
-        fps = scene.render.fps/scene.render.fps_base
-        frames = int(math.ceil(self._seconds*fps)) + 2
-        return self.finish(context, cue_weights(job['cues'], fps, frames, self.strength), 'Rhubarb')
+
+# Rhubarb runs in a thread; a timer (not a modal operator, which can be lost
+# with the file browser window) finishes the job and keeps the panel updated.
+_job = None
+
+
+def _set_job(state, status):
+    global _job
+    _job = {'state': state, 'status': status}
+    _redraw()
+    return _job
+
+
+def _redraw():
+    for window in bpy.context.window_manager.windows:
+        for area in window.screen.areas:
+            if area.type == 'VIEW_3D':
+                area.tag_redraw()
+
+
+def _popup(message, icon):
+    wm = bpy.context.window_manager
+    if not wm.windows:
+        return
+    with bpy.context.temp_override(window=wm.windows[0]):
+        wm.popup_menu(lambda menu, _context: menu.layout.label(text=message), title='Lip Sync', icon=icon)
+
+
+def _poll_job():
+    job = _job
+    if not job or job['state'] != 'RUNNING':
+        return None
+    _redraw()
+    if job['cues'] is None and job['error'] is None:
+        return .25
+    job['temp'].cleanup()
+    if job['error']:
+        _set_job('ERROR', job['error'])
+        _popup(job['error'], 'ERROR')
+        return None
+    wm = bpy.context.window_manager
+    scene = bpy.data.scenes.get(job['scene'])
+    window = next((w for w in wm.windows if w.scene == scene), wm.windows[0] if wm.windows else None)
+    try:
+        if scene is None or window is None:
+            raise RuntimeError('The scene was closed before Rhubarb finished')
+        with bpy.context.temp_override(window=window, scene=scene):
+            context = bpy.context
+            rig = _rig(context)
+            if not rig:
+                raise RuntimeError('Choose a character rig')
+            fps = scene.render.fps/scene.render.fps_base
+            frames = int(math.ceil(job['seconds']*fps)) + 2
+            rows = cue_weights(job['cues'], fps, frames, job['strength'])
+            action, missing, keys = build(context, rig, job['path'], job['start'], job['strength'], rows, 'Rhubarb')
+        bpy.ops.ed.undo_push(message='Lip Sync from Audio')
+    except Exception as error:
+        message = str(error) or error.__class__.__name__
+        _set_job('ERROR', message)
+        _popup(message, 'ERROR')
+        return None
+    note = f' (no {", ".join(missing)} pose)' if missing else ''
+    _set_job('DONE', f'Added "{action.name}"{note}')
+    return None
 
 
 class RBXSUITE_OT_lip_sync_back(bpy.types.Operator):
@@ -611,6 +688,11 @@ def draw(layout, context):
     if body is None:
         return
     body.operator('rbx_suite.lip_sync', text='Lip Sync from Audio', icon='SOUND')
+    if _job:
+        row = body.row()
+        row.alert = _job['state'] == 'ERROR'
+        icon = {'RUNNING': 'SORTTIME', 'ERROR': 'ERROR', 'DONE': 'CHECKMARK'}[_job['state']]
+        row.label(text=_job['status'], icon=icon)
     if RBXSUITE_OT_lip_sync_back.poll(context):
         body.operator('rbx_suite.lip_sync_back', icon='LOOP_BACK')
 
@@ -624,6 +706,8 @@ def register():
 
 
 def unregister():
+    if bpy.app.timers.is_registered(_poll_job):
+        bpy.app.timers.unregister(_poll_job)
     for cls in reversed(CLASSES):
         if getattr(cls, 'is_registered', False):
             bpy.utils.unregister_class(cls)
