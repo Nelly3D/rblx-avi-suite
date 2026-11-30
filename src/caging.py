@@ -638,7 +638,9 @@ def shrink_wire(context, wire, parts):
     for face in faces:
         shared = set.intersection(*(owner[i] for i in face))
         face_parts.append(next(iter(shared)) if len(shared)==1 else (sorted(shared)[0] if shared else None))
-    fitted, outside = inflate_fit(points, faces, coords, body_parts, face_parts, clearance)
+    # The face needs room to cover lips and brows; small parts such as hands stay close to the template.
+    caps = [2.5 if 'Head' in owner.get(i,()) else .8 for i in range(len(points))]
+    fitted, outside = inflate_fit(points, faces, coords, body_parts, face_parts, clearance, caps=caps)
     for vertex,point,matrix in zip(wire.data.vertices,fitted,transforms):
         vertex.co = matrix.inverted_safe()@point
     wire.data.update()
@@ -687,7 +689,6 @@ def join_preview(context, parts):
     obj.data.update()
     # Resolve clearance last so joint snapping cannot push faces back into the body.
     repair_wire_clearance(context,obj,parts)
-    shrink_wire(context,obj,parts)
     for part in parts:
         part.hide_set(True)
     return obj
@@ -987,7 +988,16 @@ def build_preview(context, whole=False, transient=False):
                         limit=max((point-centroid).length for point in initial)*.25
                         if movement.length>limit:movement.length=limit
                     anchors[i]=initial[i]+movement
-            projected,contacts=fit_surface(initial,source['faces'],tree,clearance,anchors,body.matrix_world.determinant()<0)
+            if scene.get('_rbx_cage_legacy_fit'):
+                projected,contacts=fit_surface(initial,source['faces'],tree,clearance,anchors,body.matrix_world.determinant()<0)
+            else:
+                from .cage_shrink import conform_fit
+                ids=sorted(indices)
+                normal_matrix=body.matrix_world.to_3x3().inverted_safe().transposed()
+                normals=[(normal_matrix@mesh.vertices[i].normal).normalized() for i in ids]
+                if body.matrix_world.determinant()<0:normals=[-n for n in normals]
+                projected=conform_fit(initial,source['faces'],[coords[i] for i in ids],normals,clearance,anchors,surface=tree,flip=body.matrix_world.determinant()<0)
+                contacts=0
             vertices=[];groups=[]
             for point in projected:
                 location,normal,index,distance=tree.find_nearest(point)
