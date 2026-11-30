@@ -1066,6 +1066,7 @@ class RBXAVATAR_OT_export(bpy.types.Operator, ExportHelper):
         self.bake_anim_use_all_actions = False
         self.use_armature_deform_only = True
         self.bake_anim_simplify_factor = 0.
+        self.apply_scale_options = 'FBX_SCALE_UNITS'
         self._summary = None
         if context.scene.rbx_avatar_source:
             try:
