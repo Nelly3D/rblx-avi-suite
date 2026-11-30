@@ -1050,7 +1050,7 @@ class RBXAVATAR_OT_export(bpy.types.Operator, ExportHelper):
                                        description='Use the highlighted body UV map; cage UV maps are never trimmed')
 
     use_armature_deform_only: BoolProperty(name='Only Deform Bones', default=True)
-    apply_scale_options: EnumProperty(name='Apply Scalings', items=[('FBX_SCALE_NONE','All Local',''),('FBX_SCALE_UNITS','FBX Units Scale',''),('FBX_SCALE_CUSTOM','FBX Custom Scale',''),('FBX_SCALE_ALL','FBX All','')], default='FBX_SCALE_NONE')
+    apply_scale_options: EnumProperty(name='Apply Scalings', items=[('FBX_SCALE_NONE','All Local',''),('FBX_SCALE_UNITS','FBX Units Scale',''),('FBX_SCALE_CUSTOM','FBX Custom Scale',''),('FBX_SCALE_ALL','FBX All','')], default='FBX_SCALE_UNITS')
 
     def invoke(self, context, event):
         from . import pose_preview

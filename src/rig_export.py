@@ -1,6 +1,8 @@
 """Private native-FBX call chain that emits animation only for bones."""
 from types import FunctionType
 
+ROOT_BONES = {'Root', 'HumanoidRootNode'}
+
 def clone_function(function,**overrides):
  namespace=dict(function.__globals__);namespace.update(overrides)
  result=FunctionType(function.__code__,namespace,function.__name__,function.__defaults__,function.__closure__)
@@ -44,7 +46,38 @@ def save_rig_animation_only(operator,context,**options):
    return basis @ matrix
   return matrix
 
- ObjectWrapper.fbx_object_matrix = export_matrix
+ # Roblox reads Root and HumanoidRootNode as the HumanoidRootPart frame, so
+ # their FBX world rotation must be identity (upright, facing forward). Rigs
+ # whose root bones lie flat in Blender would otherwise make Studio's
+ # animation preview show the character face-down. Rotate only these bones'
+ # own axes; every child, skin bind matrix and mesh keeps its world transform.
+ corrections = {}
+
+ def correction(obj, scene_data):
+  if not obj.is_bone or obj.bdata.name not in ROOT_BONES:
+   return None
+  key = obj.key
+  if key not in corrections:
+   corrections[key] = None
+   world = export_matrix(obj, scene_data, rest=True, global_space=True)
+   corrections[key] = world.to_quaternion().to_matrix().to_4x4().inverted()
+  return corrections[key]
+
+ def upright_matrix(obj, scene_data, rest=False, local_space=False, global_space=False):
+  matrix = export_matrix(obj, scene_data, rest=rest, local_space=local_space, global_space=global_space)
+  is_global = (not local_space and (global_space or not (obj._tag in {'DP', 'BO'} or obj.has_valid_parent(scene_data.objects))))
+  is_global = is_global or obj.parented_to_armature
+  parent = obj.parent
+  if not is_global and parent is not None:
+   parent_fix = correction(parent, scene_data)
+   if parent_fix is not None:
+    matrix = parent_fix.inverted() @ matrix
+  own_fix = correction(obj, scene_data)
+  if own_fix is not None:
+   matrix = matrix @ own_fix
+  return matrix
+
+ ObjectWrapper.fbx_object_matrix = upright_matrix
  try:
   return save(operator,context,**options)
  finally:
