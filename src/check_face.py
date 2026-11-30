@@ -34,21 +34,27 @@ def split_name(name):
 
 
 def prepare(context, rig, name):
-    from . import pose_preview
-    from .facs_keys import authored_pose
-
-    scene = context.scene
     clip = library()[name]
     duration = max(keys[-1][0] for keys in clip['curves'].values() if keys)
     curves = {name:(keys, tuple(k[0] for k in keys)) for name, keys in clip['curves'].items()
               if any(abs(key[3]) > 1e-7 for key in keys)}
+    neutral, parts, by_bone, missing = prepare_poses(context, rig, set(curves))
+    return curves, duration, neutral, parts, by_bone, missing
+
+
+def prepare_poses(context, rig, requested):
+    """Sample the rig's mapped FACS poses as deltas from Neutral."""
+    from . import pose_preview
+    from .facs_keys import authored_pose
+
+    scene = context.scene
     from .controls.facs.pose_data import enabled_definitions
     mapping = enabled_definitions(scene.rbx_avatar_source, scene)
     frames = {key: int(frame[5:]) for frame, key in mapping.items()
               if frame.startswith('Frame') and frame[5:].isdigit() and isinstance(key, str)}
     if 'Neutral' not in frames:
         raise ValueError('Map a Neutral pose before playing Check Face')
-    requested = set(curves)
+    requested = set(requested)
     pose_frames = {split_name(key):frame for key,frame in frames.items()
                    if split_name(key) <= requested}
     frame, subframe = scene.frame_current, scene.frame_subframe
@@ -115,8 +121,8 @@ def prepare(context, rig, name):
             by_bone.setdefault(bone,[]).append((key,delta))
     if not by_bone:
         raise ValueError('This clip needs keyed FACS poses on the selected rig')
-    missing = sorted(key for key in curves if frozenset({key}) not in sources or not sources[frozenset({key})])
-    return curves, duration, neutral, neutral_parts, by_bone, missing
+    missing = sorted(key for key in requested if frozenset({key}) not in sources or not sources[frozenset({key})])
+    return neutral, neutral_parts, by_bone, missing
 
 
 def weights_at(prepared, elapsed):
@@ -181,14 +187,17 @@ def influences(prepared, elapsed):
 
 def apply(rig, prepared, elapsed):
     curves, _, neutral, parts, by_bone, _ = prepared
-    weights = weights_at(prepared, elapsed)
+    apply_weights(rig, neutral, parts, by_bone, weights_at(prepared, elapsed))
+
+
+def apply_weights(rig, neutral, parts, by_bone, weights):
     for name,sources in by_bone.items():
         bone = rig.pose.bones[name]
         base_position, base_rotation, base_scale = parts[name]
         position, rotation, scale = base_position.copy(), Vector(), base_scale.copy()
         properties = {}
         for key,(dl,dr,ds,dp) in sources:
-            weight = math.prod(weights[unit] for unit in key)
+            weight = math.prod(weights.get(unit, 0.) for unit in key)
             position += dl*weight
             rotation += dr*weight
             scale += ds*weight
