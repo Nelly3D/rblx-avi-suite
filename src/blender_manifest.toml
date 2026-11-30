@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "roblox_avatar_suite"
-version = "2.31.22"
+version = "2.31.23"
 name = "Roblox Avatar Suite"
 tagline = "Build, rig, animate and export Roblox avatar bundles"
 maintainer = "M3D and OpenAI"
@@ -11,7 +11,7 @@ tags = ["Import-Export", "Rigging", "Animation"]
 
 [permissions]
 files = "Cache catalog assets; export FBX, textures and previews"
-network = "Download FACS references and requested Roblox accessory previews"
+network = "Download FACS references and requested Roblox accessory previews; run the local camera self-view page on this computer only"
 
 
 
