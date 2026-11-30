@@ -860,7 +860,9 @@ def export_bundle(context, obj, filepath, options, active_uv=False):
             settings['global_matrix'] = (axis_conversion(to_forward=settings.get('axis_forward', '-Z'),
                                                        to_up=settings.get('axis_up', 'Y')).to_4x4()
                                          if settings.get('use_space_transform', True) else Matrix())
-            if scene.rbx_suite_uv in {'ATLAS','SINGLE'}:settings['path_mode']='COPY'
+            # Single Image points at the original files; Atlas images are generated.
+            if scene.rbx_suite_uv=='SINGLE':settings['path_mode']='ABSOLUTE'
+            elif scene.rbx_suite_uv=='ATLAS':settings['path_mode']='COPY'
             if scene.rbx_export_current_body_pose:
                 from .export_pose import export_in_worker, facial_region
                 rigs = [(original, clone) for original, clone in mapping.items() if clone.type == 'ARMATURE']
