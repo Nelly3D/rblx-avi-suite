@@ -35,6 +35,7 @@ def split_name(name):
 
 def prepare(context, rig, name):
     from . import pose_preview
+    from .facs_keys import authored_pose
 
     scene = context.scene
     clip = library()[name]
@@ -65,11 +66,11 @@ def prepare(context, rig, name):
     try:
         scene.frame_set(frames['Neutral'])
         context.view_layer.update()
-        neutral = sampled_pose()
+        neutral = authored_pose(rig, frames['Neutral'], sampled_pose())
         for key, frame_number in pose_frames.items():
             scene.frame_set(frame_number)
             context.view_layer.update()
-            poses[key] = sampled_pose()
+            poses[key] = authored_pose(rig, frame_number, sampled_pose(), neutral)
     finally:
         scene.frame_set(frame, subframe=subframe)
         context.view_layer.update()

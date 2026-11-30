@@ -71,3 +71,47 @@ def prepare_export_action(clone, values, owned):
         animation.action_slot = copy.slots[slot.identifier]
         slot = animation.action_slot
     return fill_missing_keys(copy, frames, slot)
+
+def _bone_channels(rig):
+    """Transform curves of the rig's active action, grouped by pose bone."""
+    animation = rig.animation_data
+    action = animation.action if animation else None
+    if action is None:
+        return {}
+    bones = {}
+    for curve in _curves(action, animation.action_slot):
+        match = _BONE_PATH.match(curve.data_path)
+        if match and match.group(1) in REST:
+            name = curve.data_path[len('pose.bones["'):curve.data_path.index('"]')]
+            bones.setdefault(name, []).append(curve)
+    return bones
+
+
+def _keyed(curve, frame):
+    return any(abs(key.co.x - frame) < 1e-4 for key in curve.keyframe_points)
+
+
+def authored_pose(rig, frame, sampled, neutral=None):
+    """Replace in-between values for bones with no key on a FACS frame.
+
+    A bone keyed on only some poses takes values interpolated from its
+    neighbouring keys on the others. Those values were never authored, so a
+    preview treats the bone as staying at Neutral there (rest on Neutral
+    itself). A bone the user has moved by hand since the frame was evaluated
+    keeps its live pose.
+    """
+    from mathutils import Matrix
+    result = dict(sampled)
+    for name, curves in _bone_channels(rig).items():
+        if name not in result or any(_keyed(curve, frame) for curve in curves):
+            continue
+        bone = rig.pose.bones.get(name)
+        if bone is None:
+            continue
+        hand_moved = any(abs(curve.evaluate(frame) - getattr(bone, curve.data_path.rsplit('.', 1)[1])[curve.array_index]) > 1e-5
+                         for curve in curves if curve.array_index < len(getattr(bone, curve.data_path.rsplit('.', 1)[1])))
+        if hand_moved:
+            continue
+        matrix, props = result[name]
+        result[name] = ((neutral[name][0].copy() if neutral and name in neutral else Matrix.Identity(4)), props)
+    return result

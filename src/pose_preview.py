@@ -139,6 +139,7 @@ def start_check_face(context, name):
 
 def start(context):
     global _state,_draw
+    from .facs_keys import authored_pose
     stop()
     scene=context.scene;rig=scene.rbc_armature
     if not rig:raise RuntimeError('Choose the character rig in Export Avatar')
@@ -153,9 +154,9 @@ def start(context):
     # Sampling animation evaluates the real frame-0 neutral; Blender's rest pose
     # is not necessarily the authored neutral FACS pose.
     try:
-        scene.frame_set(0);context.view_layer.update();neutral=pose(rig);follow_neutral=resolved_follow_pose(rig,helpers)
+        scene.frame_set(0);context.view_layer.update();neutral=authored_pose(rig,0,pose(rig));follow_neutral=resolved_follow_pose(rig,helpers)
     finally:scene.frame_set(current,subframe=sub);context.view_layer.update()
-    target=saved
+    target=authored_pose(rig,current,saved,neutral) if not sub else saved
     names=preview_names(rig,neutral,target)
     animation=rig.animation_data
     action=animation.action if animation else None;slot=animation.action_slot if animation else None
