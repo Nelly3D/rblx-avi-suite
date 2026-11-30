@@ -1,0 +1,320 @@
+{
+  "source": "https://create.roblox.com/docs/avatar/dynamic-heads/facs-poses-reference",
+  "author": "Roblox",
+  "license": "CC-BY-4.0",
+  "license_url": "https://creativecommons.org/licenses/by/4.0/",
+  "retrieved": "2026-11-04",
+  "changes": "Markdown links and API markup converted to plain text; video markup omitted.",
+  "poses": {
+    "LeftEyeClosed": {
+      "paragraphs": [
+        "LeftEyeClosed closes the character's left eyelid."
+      ],
+      "required": true
+    },
+    "RightEyeClosed": {
+      "paragraphs": [
+        "RightEyeClosed closes the character's right eyelid."
+      ],
+      "required": true
+    },
+    "EyesLookDown": {
+      "paragraphs": [
+        "EyesLookDown makes the eyes gaze down."
+      ],
+      "required": true
+    },
+    "JawDrop": {
+      "paragraphs": [
+        "JawDrop lowers the jaw downward, opening the mouth."
+      ],
+      "required": true
+    },
+    "Pucker": {
+      "paragraphs": [
+        "Pucker makes a kiss-like shape with the mouth."
+      ],
+      "required": true
+    },
+    "LeftLipCornerPuller": {
+      "paragraphs": [
+        "LeftLipCornerPuller raises the corners of the mouth upwards in a smile."
+      ],
+      "required": true
+    },
+    "RightLipCornerPuller": {
+      "paragraphs": [
+        "RightLipCornerPuller raises the corners of the mouth upwards in a smile."
+      ],
+      "required": true
+    },
+    "ChinRaiser": {
+      "paragraphs": [
+        "ChinRaiser raises the chin up; moves the lower lip upwards.",
+        "When you use ChinRaiser and the character's mouth is closed, the character's lower lip collides with their upper lip. When you need to keep the mouth closed while raising the chin, use ChinRaiserUpperLip and ChinRaiser together to raise both the lower and upper lip, and avoid a collision. Note that if you use this method, you must set both ChinRaiser and ChinRaiserUpperLip to the same value so the lips move the same distance upwards."
+      ],
+      "required": true
+    },
+    "ChinRaiserUpperLip": {
+      "paragraphs": [
+        "ChinRaiserUpperLip raises the upper lip up when ChinRaiser is engaged and it is touching the upper lip."
+      ],
+      "required": true
+    },
+    "LeftCheekRaiser": {
+      "paragraphs": [
+        "LeftCheekRaiser squints the character's left eye."
+      ],
+      "required": true
+    },
+    "RightCheekRaiser": {
+      "paragraphs": [
+        "RightCheekRaiser squints the character's right eye."
+      ],
+      "required": true
+    },
+    "LeftInnerBrowRaiser": {
+      "paragraphs": [
+        "LeftInnerBrowRaiser raises the interior half of the character's left brow upwards."
+      ],
+      "required": true
+    },
+    "RightInnerBrowRaiser": {
+      "paragraphs": [
+        "RightInnerBrowRaiser raises the interior half of the character's right brow upwards."
+      ],
+      "required": true
+    },
+    "LeftLipCornerDown": {
+      "paragraphs": [
+        "LeftLipCornerDown lowers the corners of the mouth downwards in a frown."
+      ],
+      "required": true
+    },
+    "RightLipCornerDown": {
+      "paragraphs": [
+        "RightLipCornerDown lowers the corners of the mouth downwards in a frown."
+      ],
+      "required": true
+    },
+    "LeftLowerLipDepressor": {
+      "paragraphs": [
+        "LeftLowerLipDepressor lowers the lower lip downwards away from the upper lip, revealing the lower teeth."
+      ],
+      "required": true
+    },
+    "RightLowerLipDepressor": {
+      "paragraphs": [
+        "RightLowerLipDepressor lowers the lower lip down away from the upper lip revealing the lower teeth."
+      ],
+      "required": true
+    },
+    "EyesLookLeft": {
+      "paragraphs": [
+        "EyesLookLeft makes the eyes gaze left."
+      ],
+      "required": false
+    },
+    "EyesLookRight": {
+      "paragraphs": [
+        "EyesLookRight makes the eyes gaze right."
+      ],
+      "required": false
+    },
+    "EyesLookUp": {
+      "paragraphs": [
+        "EyesLookUp makes the eyes gaze up."
+      ],
+      "required": false
+    },
+    "LeftLipStretcher": {
+      "paragraphs": [
+        "LeftLipStretcher stretches the corners of the mouth apart."
+      ],
+      "required": false
+    },
+    "LeftUpperLipRaiser": {
+      "paragraphs": [
+        "LeftUpperLipRaiser raises the character's left upper lip away from the lower lip revealing the upper teeth."
+      ],
+      "required": false
+    },
+    "LipsTogether": {
+      "paragraphs": [
+        "LipsTogether brings the character's lips together. However, if the character's mouth is closed, their lips are already together and they collide.",
+        "This pose's main use case is in connection with the JawDrop property. If you set JawDrop and LipsTogether to 100% of their default values, the character's lips stay together as the jaw drops.",
+        "In addition, if you set JawDrop to 100% of its default value, and ease LipsTogether in and out of 100% of its default value, the character's lips open and close."
+      ],
+      "required": false
+    },
+    "RightLipStretcher": {
+      "paragraphs": [
+        "RightLipStretcher stretches the corners of the mouth apart."
+      ],
+      "required": false
+    },
+    "RightUpperLipRaiser": {
+      "paragraphs": [
+        "RightUpperLipRaiser raises the right upper lip away from the lower lip, revealing the upper teeth."
+      ],
+      "required": false
+    },
+    "FlatPucker": {
+      "paragraphs": [
+        "FlatPucker brings the corners of the mouth inward and presses the lips back against the teeth. This pose is also known as lip tightener."
+      ],
+      "required": false
+    },
+    "Funneler": {
+      "paragraphs": [
+        "Funneler makes an 'O' shape with the mouth."
+      ],
+      "required": false
+    },
+    "LowerLipSuck": {
+      "paragraphs": [
+        "LowerLipSuck rolls the lower lip up over the teeth."
+      ],
+      "required": false
+    },
+    "LipPresser": {
+      "paragraphs": [
+        "LipPresser presses the lips together."
+      ],
+      "required": false
+    },
+    "MouthLeft": {
+      "paragraphs": [
+        "MouthLeft moves the mouth to the character's left. This property doesn't move the character's jaw, teeth, or tongue, only their mouth. If you want to move those additional facial features, use JawLeft instead."
+      ],
+      "required": false
+    },
+    "MouthRight": {
+      "paragraphs": [
+        "MouthRight moves the mouth to the character's right. This property doesn't move the character's jaw, teeth, or tongue to the right, only their mouth. If you want to move those additional facial features, use JawRight instead."
+      ],
+      "required": false
+    },
+    "UpperLipSuck": {
+      "paragraphs": [
+        "UpperLipSuck rolls the upper lip around the teeth."
+      ],
+      "required": false
+    },
+    "LeftCheekPuff": {
+      "paragraphs": [
+        "LeftCheekPuff puffs up the character's left cheek."
+      ],
+      "required": false
+    },
+    "LeftDimpler": {
+      "paragraphs": [
+        "LeftDimpler moves the corners of the left side of the mouth back toward the teeth."
+      ],
+      "required": false
+    },
+    "RightCheekPuff": {
+      "paragraphs": [
+        "RightCheekPuff puffs up the character's right cheek."
+      ],
+      "required": false
+    },
+    "RightDimpler": {
+      "paragraphs": [
+        "RightDimpler moves the corners of the right side of the mouth back toward the teeth."
+      ],
+      "required": false
+    },
+    "JawLeft": {
+      "paragraphs": [
+        "JawLeft moves the character's jaw, teeth, tongue, and lower lip to their left. If you just want to move the character's mouth to their left, use MouthLeft instead."
+      ],
+      "required": false
+    },
+    "JawRight": {
+      "paragraphs": [
+        "JawRight moves the character's jaw, teeth, tongue, and lower lip to their right. If you just want to move the character's mouth to their right, use MouthRight instead."
+      ],
+      "required": false
+    },
+    "Corrugator": {
+      "paragraphs": [
+        "Corrugator brings the left and right brows inward together."
+      ],
+      "required": false
+    },
+    "LeftBrowLowerer": {
+      "paragraphs": [
+        "LeftBrowLowerer lowers the character's left brow down."
+      ],
+      "required": false
+    },
+    "LeftOuterBrowRaiser": {
+      "paragraphs": [
+        "LeftOuterBrowRaiser raises the outer part of the character's left brow upwards."
+      ],
+      "required": false
+    },
+    "LeftNoseWrinkler": {
+      "paragraphs": [
+        "LeftNoseWrinkler raises the character's left nostril, pulls the brow down slightly, and wrinkles the left side of the nose."
+      ],
+      "required": false
+    },
+    "RightBrowLowerer": {
+      "paragraphs": [
+        "RightBrowLowerer lowers the character's right brow down."
+      ],
+      "required": false
+    },
+    "RightOuterBrowRaiser": {
+      "paragraphs": [
+        "RightOuterBrowRaiser raises the outer part of the character's right brow upwards."
+      ],
+      "required": false
+    },
+    "RightNoseWrinkler": {
+      "paragraphs": [
+        "RightNoseWrinkler raises the character's right nostril, pulls the brow down slightly, and wrinkles the right side of the nose."
+      ],
+      "required": false
+    },
+    "LeftEyeUpperLidRaiser": {
+      "paragraphs": [
+        "LeftEyeUpperLidRaiser raises the character's left eyelid upwards to reveal more of the eye white above the iris."
+      ],
+      "required": false
+    },
+    "RightEyeUpperLidRaiser": {
+      "paragraphs": [
+        "RightEyeUpperLidRaiser raises the character's right eyelid upwards to reveal more of the eye white above the iris."
+      ],
+      "required": false
+    },
+    "TongueDown": {
+      "paragraphs": [
+        "TongueDown bends the tongue down. This pose is only visible if you combine it with TongueOut, otherwise the tongue only bends down within the character's mouth."
+      ],
+      "required": false
+    },
+    "TongueOut": {
+      "paragraphs": [
+        "TongueOut sticks the tip of the tongue out of the mouth."
+      ],
+      "required": false
+    },
+    "TongueUp": {
+      "paragraphs": [
+        "TongueUp bends the tongue up. This pose is only visible if you combine it with TongueOut, otherwise the tongue only bends up within the character's mouth."
+      ],
+      "required": false
+    },
+    "Neutral": {
+      "paragraphs": [
+        "The relaxed starting face at frame 0, before applying a facial expression."
+      ],
+      "required": false
+    }
+  },
+  "neutral_note": "Neutral description authored for this add-on; still extracted from the starting frame of the official JawDrop example."
+}

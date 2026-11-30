@@ -1,0 +1,209 @@
+{
+  "author": "Roblox",
+  "source": "https://create.roblox.com/docs/avatar/dynamic-heads/facs-poses-reference",
+  "license": "CC-BY-4.0",
+  "license_url": "https://creativecommons.org/licenses/by/4.0/",
+  "changes": "Official A-variant videos sampled at 24 fps, resized to maximum 256 pixels, stored as compressed bottom-up RGBA frames. Border-connected white studio background removed, edge matte cleaned and premultiplied alpha stored. Tongue examples revised to preserve complete translucent guide teeth; tongue silhouette edges decontaminated. Guide alpha estimated from composited source. Neutral is a static extract of frame 0 of the JawDrop example.",
+  "videos": {
+    "ChinRaiser": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/ChinRaiserA.mp4",
+      "sha256": "4954ace8b25ee765442d732815e6f2e0bd710bfda17e835a81dd992641d1e554"
+    },
+    "ChinRaiserUpperLip": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/ChinRaiserUpperLipA.mp4",
+      "sha256": "e3df6b3c2f66fc342237b25686f6ade3173320062666319bce1efa5fb8a93430"
+    },
+    "Corrugator": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/CorrugatorA.mp4",
+      "sha256": "44ccb1d55c31ebef91eab31af79524a25615da6217996b93ec1269008a08e497"
+    },
+    "EyesLookDown": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/EyesLookDownA.mp4",
+      "sha256": "2e4b5afec3a9510684dd9aefcbb0c52de3dc3685fa44dced79a61ce39293eb1b"
+    },
+    "EyesLookLeft": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/EyesLookLeftA.mp4",
+      "sha256": "48d918adea0a8d7a5c9d5c3d7e344580badb0a3efb6c9356fd5f5029994e00f5"
+    },
+    "EyesLookRight": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/EyesLookRightA.mp4",
+      "sha256": "0da8302b5da12d57aee71662af08283a7d595af17d5b1bc665efa4c262c3d9c4"
+    },
+    "EyesLookUp": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/EyesLookUpA.mp4",
+      "sha256": "79da16ce323164c0da0bc5dca0cb092c4fa1d8ffd993a776384008047f196df3"
+    },
+    "FlatPucker": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/FlatPuckerA.mp4",
+      "sha256": "51fc79b1d72decc000b979286cd6c7cb8fbd291c6e9edf729b9ca6deeaec04a6"
+    },
+    "Funneler": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/FunnelerA.mp4",
+      "sha256": "ef02a8687b5edec831bf5c6691355bcc04a1864b58e3ca675ce2a4de8e91e061"
+    },
+    "JawDrop": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/JawDropA.mp4",
+      "sha256": "bacdf5d231272488d253c3e03f76bfd4dd923ee088cd34367e8b80c3e4c06ae8"
+    },
+    "JawLeft": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/JawLeftA.mp4",
+      "sha256": "a56046f8efcc40488333db45394ddd6ae357a41da91dd881a6b316e2877f053e"
+    },
+    "JawRight": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/JawRightA.mp4",
+      "sha256": "d2d3711a3b397fd5a248f031fb6eadb74264cff7a14ce7152a3c099b5e8a6e62"
+    },
+    "LeftBrowLowerer": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/LeftBrowLowererA.mp4",
+      "sha256": "73c00a5ed41d223976ad1e0bf4b92c69904bd3865c2ec6b68e8f20e06d84d7ed"
+    },
+    "LeftCheekPuff": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/LeftCheekPuffA.mp4",
+      "sha256": "e8375348387eb1683b1af23c0d11ae1f9bed5f2414ae8f05e08f156a2deae181"
+    },
+    "LeftCheekRaiser": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/LeftCheekRaiserA.mp4",
+      "sha256": "70d0334c4c6be5891f23fe3322b192e457ecda5fdf86c13f0a256793df509460"
+    },
+    "LeftDimpler": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/LeftDimplerA.mp4",
+      "sha256": "a74f2d459fd61fc766f81227283ffabe814f453a9bba38d296ff991f776fd930"
+    },
+    "LeftEyeClosed": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/LeftEyeClosedA.mp4",
+      "sha256": "7e1e38d5ceb4f33465295bdfeb2b23c010a052770ad0a9e940c21ee2676ecc5f"
+    },
+    "LeftEyeUpperLidRaiser": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/LeftEyeUpperLidRaiserA.mp4",
+      "sha256": "15a61fa5003655e4c8a858c3f66aa34ff2d4eea6e2a4b23da5dc5605e5c85d53"
+    },
+    "LeftInnerBrowRaiser": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/LeftInnerBrowRaiserA.mp4",
+      "sha256": "d6d5022ffed7f0b23766b27adefa5822b6c32e1356c254e1c9c64e48c297529a"
+    },
+    "LeftLipCornerDown": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/LeftLipCornerDownA.mp4",
+      "sha256": "0c60bc718990e77f1669a4713d7eb1033825fcca73658dba8b42dbf5294c24ad"
+    },
+    "LeftLipCornerPuller": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/LeftLipCornerPullerA.mp4",
+      "sha256": "cd24ba70777fdebbc0ede9fcf6ee1946489c0d580d564d12cde2553b69fef87b"
+    },
+    "LeftLipStretcher": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/LeftLipStretcherA.mp4",
+      "sha256": "1f74a2dd68c56088da6770aa58e8da682a608f2399b18092981c8c10622f4c96"
+    },
+    "LeftLowerLipDepressor": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/LeftLowerLipDepressorA.mp4",
+      "sha256": "7bc58857fdf8702fd4907a3dff9f77eb906ea2d0fcc431613c23595f64a7155c"
+    },
+    "LeftNoseWrinkler": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/LeftNoseWrinklerA.mp4",
+      "sha256": "ec533b6089a19183a9ba6b06010290688e529c8200b0c083db75ab4a6a22343d"
+    },
+    "LeftOuterBrowRaiser": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/LeftOuterBrowRaiserA.mp4",
+      "sha256": "7895725c77c5d25ec8ae38243614c5796548aa2954f600049ae5290e47e58911"
+    },
+    "LeftUpperLipRaiser": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/LeftUpperLipRaiserA.mp4",
+      "sha256": "fcfe9a95460c42069bb04bcf3f52e9dd14cb70b372aab52cd89c2f90ba63a2df"
+    },
+    "LipPresser": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/LipPresserA.mp4",
+      "sha256": "ee723707dedc2712a7dd608640bbefb7876e31efedb93a4237a1fa21d6c62a71"
+    },
+    "LipsTogether": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/LipsTogetherA-1.mp4",
+      "sha256": "4fe5a458b94f18113b479a51dd96ab13e4a31834e9300a4a4dd97fbdcf4b8091"
+    },
+    "LowerLipSuck": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/LowerLipSuckA.mp4",
+      "sha256": "bb7e15126837d5deac909cb68fb2210beff80a78e64c0963ada9a72e434741ac"
+    },
+    "MouthLeft": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/MouthLeftA.mp4",
+      "sha256": "d31c281437a4ad20933129808cbb738e85cd08daf64b4e5c57d9732f50365d34"
+    },
+    "MouthRight": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/MouthRightA.mp4",
+      "sha256": "1da5a73dd2e1ac5ce2a05d051ffd070b937df36a85f50a1c3c8f201ccc067bc8"
+    },
+    "Pucker": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/PuckerA.mp4",
+      "sha256": "e5aa6bfa7db2a630d1e04925e8ed8d98e2efb6b6f675f7309589f589c9ee010e"
+    },
+    "RightBrowLowerer": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/RightBrowLowererA.mp4",
+      "sha256": "bc611caa892ca6e2dc9b55a700dff3836a0f7bc78e6ca27d6aeaac5b0f8410c8"
+    },
+    "RightCheekPuff": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/RightCheekPuffA.mp4",
+      "sha256": "c275d49ac76140ddc43ed0161d7b61c22047068509f53b6d91dc46d3fa61497a"
+    },
+    "RightCheekRaiser": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/RightCheekRaiserA.mp4",
+      "sha256": "ef6ebdb5921f8d4b425c323e88cd9427a7168ba5e6e2a24cc6fbe5bffd8d27a1"
+    },
+    "RightDimpler": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/RightDimplerA.mp4",
+      "sha256": "410f61180e16f9e6640cdf2f50b4ec2fa003ddb7bdb72dba0fa788def52c14f9"
+    },
+    "RightEyeClosed": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/RightEyeClosedA.mp4",
+      "sha256": "395828e3458ecd4e7d0c01c7d0de18a028a06b1abbb3bd35c815037c5ebfbb44"
+    },
+    "RightEyeUpperLidRaiser": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/RightEyeUpperLidRaiserA.mp4",
+      "sha256": "34e151798eb90add9dae4f085930583e4e7374b235a0830e7282af13916b84cd"
+    },
+    "RightInnerBrowRaiser": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/RightInnerBrowRaiserA.mp4",
+      "sha256": "148191a0e9c9e4de1fab9a0dbbcd62aeed184be1e71573fd3a7d0675a51b98f6"
+    },
+    "RightLipCornerDown": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/RightLipCornerDownA.mp4",
+      "sha256": "edd5e07f009ed9cb50e10fb3da1f47ebc5bbeb75195170f88a3ab760c595be98"
+    },
+    "RightLipCornerPuller": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/RightLipCornerPullerA.mp4",
+      "sha256": "a45f28b2a378e7a8d356b1122a4a27bacdcaa0955ea6691f5d742ccd94c7f44c"
+    },
+    "RightLipStretcher": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/RightLipStretcherA.mp4",
+      "sha256": "57721cd3a1bd35f82a6fd82badbd8185b2a5c861bf5449ae600f4ec8e2e936a3"
+    },
+    "RightLowerLipDepressor": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/RightLowerLipDepressorA.mp4",
+      "sha256": "75ffd1852a6a98fe243937d89c787b367724f10421c5954a6cd3e8747c94a39f"
+    },
+    "RightNoseWrinkler": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/RightNoseWrinklerA.mp4",
+      "sha256": "aeb25efbe119d259d36b920d37de96cf18e6dcb2a5ba3f973384dd7a7042c2b4"
+    },
+    "RightOuterBrowRaiser": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/RightOuterBrowRaiserA.mp4",
+      "sha256": "2824784749eafd37e71ce2e25fd8f6184adebb387fc7008c9515d9a56947b08f"
+    },
+    "RightUpperLipRaiser": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/RightUpperLipRaiserA.mp4",
+      "sha256": "0a84c40cbe60e3d18118b2154817ef36323d3e3ee3959b0b11b923878af5cac4"
+    },
+    "TongueDown": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/TongueDown.mp4",
+      "sha256": "cb61fe8d3a3a942a8a762037e9016f11419a156e8b9b84d7152d488f95607332"
+    },
+    "TongueOut": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/TongueOut.mp4",
+      "sha256": "ab98b2cea7f672cf7dc2132c7405f7c57a437ae918a4d0dd4c1dd891a472cc57"
+    },
+    "TongueUp": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/TongueUp.mp4",
+      "sha256": "a338c2b55c3b63e243b190ffeae8e531761ddb140f2d1a18df76172f278c1b11"
+    },
+    "UpperLipSuck": {
+      "url": "https://prod.docsiteassets.roblox.com/assets/avatar/dynamic-heads/facs-pose-reference/UpperLipSuckA.mp4",
+      "sha256": "74e001ae96d8aa7ed1f1b86a956eef4dc77316d0e74d3b8182845c3874f13c6c"
+    }
+  }
+}

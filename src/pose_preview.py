@@ -1,0 +1,530 @@
+"""Transient viewport face playback. Never inserts keys or edits an action."""
+import bpy,time,math,json
+from bpy.props import BoolProperty,FloatProperty,EnumProperty,IntProperty,CollectionProperty,StringProperty
+from bpy.app.handlers import persistent
+from mathutils import Matrix
+_state=None
+_draw=None
+_font=None
+from . import app_focus
+from .check_face import CLIPS
+_clock=app_focus.AnimationClock()
+
+def running():return _state is not None
+
+
+def active_preview():
+    return _state.get('clip_name','CURRENT') if _state else None
+
+def ease(value,ease_in,ease_out):
+    """Horizontal endpoint Bezier handles; invert time, not curve parameter."""
+    x=max(0.,min(1.,value));a=max(0.,min(1.,ease_in))*.5;b=max(0.,min(1.,ease_out))*.5
+    if x in (0.,1.) or a==b==0.:return x
+    lo=0.;hi=1.
+    for _ in range(32):
+        t=(lo+hi)*.5;u=1.-t
+        time=3*u*u*t*a+3*u*t*t*(1.-b)+t*t*t
+        if time<x:lo=t
+        else:hi=t
+    t=(lo+hi)*.5
+    return t*t*(3.-2.*t)
+
+def cycle_value(elapsed,speed,bounce,pause,loop,hold=0.):
+    """Transition to the pose, hold it, optionally return, then pause."""
+    transition=1./speed;hold=max(0.,hold)
+    duration=transition+hold+(transition if bounce else 0.)
+    if not loop and elapsed>=duration:return None
+    phase=elapsed%(duration+pause) if loop else elapsed
+    if phase>=duration:return 0. if bounce else 1.
+    if phase<transition:return phase*speed
+    if phase<transition+hold or not bounce:return 1.
+    return 1.+(phase-transition-hold)*speed
+
+
+def preview_names(rig,neutral,target):
+    from .controls.maintenance import manifest,is_generated
+    data=manifest(rig.get('rbc_manifest','{}'))
+    names=set(data.get('facial_controls',[]))
+    settings=rig.rbc_settings
+    originals={r.bone for r in settings.rows if r.role not in ('BODY','UNASSIGNED') and r.bone in rig.pose.bones and not is_generated(rig,rig.data.bones[r.bone])}
+    if settings.jaw in rig.pose.bones:originals.add(settings.jaw)
+    names|=originals
+    for name in originals:
+        for c in rig.pose.bones[name].constraints:
+            targetname=getattr(c,'subtarget','')
+            if getattr(c,'target',None)==rig and targetname.startswith('RBC_C_'):names.add(targetname)
+    if names:return names
+    # Generic rigs still preview their changed pose channels. Playback never
+    # depends on the Studio export root or on the user's bone naming scheme.
+    for name,(matrix,props) in target.items():
+        before,beforeprops=neutral[name]
+        changed=max(abs(matrix[i][j]-before[i][j]) for i in range(4) for j in range(4))>1e-8
+        if changed or any(abs(v-beforeprops.get(k,v))>1e-8 for k,v in props.items() if k!='shape_size'):names.add(name)
+    return names
+
+def follow_helpers(rig,names):
+    """Find mechanism constraints driven by previewed follow properties."""
+    animation=rig.animation_data
+    if not animation:return []
+    paths={p.path_from_id()+'['+json.dumps(key)+']' for p in rig.pose.bones if p.name in names for key in p.keys() if key.endswith('_follow') and isinstance(p[key],(int,float))}
+    driven={fc.data_path for fc in animation.drivers if any(t.id==rig and t.data_path in paths for v in fc.driver.variables for t in v.targets)}
+    return [p.name for p in rig.pose.bones if p.name.startswith('RBC_M_') and any(not c.mute and c.path_from_id('influence') in driven for c in p.constraints)]
+
+
+def resolved_follow_pose(rig,names):
+    evaluated=rig.evaluated_get(bpy.context.evaluated_depsgraph_get());result={}
+    for name in names:
+        p=evaluated.pose.bones[name]
+        parent={'parent_matrix':p.parent.matrix,'parent_matrix_local':p.parent.bone.matrix_local} if p.parent else {}
+        result[name]=p.bone.convert_local_to_pose(p.matrix,p.bone.matrix_local,invert=True,**parent)
+    return result
+
+
+def blend_matrix(a,b,weight):
+    al,ar,asc=a.decompose();bl,br,bsc=b.decompose()
+    return Matrix.LocRotScale(al.lerp(bl,weight),ar.slerp(br,weight),asc.lerp(bsc,weight))
+
+
+def pose(rig):
+    return {p.name:(p.matrix_basis.copy(),{k:p[k] for k in p.keys() if isinstance(p[k],(int,float)) and not k.startswith('rbc_')}) for p in rig.pose.bones}
+
+def redraw():
+    for window in bpy.context.window_manager.windows:
+        for area in window.screen.areas:
+            if area.type=='VIEW_3D':area.tag_redraw()
+
+def start_check_face(context, name):
+    global _state, _draw
+    from . import check_face
+
+    stop()
+    scene = context.scene
+    rig = scene.rbc_armature
+    if not rig or rig.mode=='EDIT':
+        raise RuntimeError('Choose a character rig and finish editing bones')
+    if context.screen and context.screen.is_animation_playing:
+        raise RuntimeError('Stop timeline playback before previewing a clip')
+    prepared = check_face.prepare(context, rig, name)
+    animation = rig.animation_data
+    saved = pose(rig)
+    transforms = {p.name:(tuple(p.location),tuple(p.rotation_euler),tuple(p.rotation_quaternion),
+                          tuple(p.rotation_axis_angle),tuple(p.scale),p.rotation_mode) for p in rig.pose.bones}
+    _state = {'scene':scene, 'rig':rig, 'saved':saved, 'transforms':transforms,
+              'auto_key':scene.tool_settings.use_keyframe_insert_auto,
+              'action':animation.action if animation else None, 'slot':animation.action_slot if animation else None,
+              'nla':[(track,track.mute) for track in animation.nla_tracks] if animation else [],
+              'constraints':[], 'timer':None, 'clip':prepared, 'clip_name':name,
+              'started':_clock.sample(time.monotonic(),app_focus.is_foreground(time.monotonic())),
+              'window':context.window, 'position':0., 'last_elapsed':0., 'paused':False, 'peaks':check_face.pose_times(prepared)}
+    helpers=follow_helpers(rig,set(prepared[4]))
+    for name in helpers:
+        for constraint in rig.pose.bones[name].constraints:
+            _state['constraints'].append((constraint,constraint.mute))
+            constraint.mute=True
+    if animation:
+        animation.action=None
+        for track,_ in _state['nla']:
+            track.mute=True
+    for bone,(matrix,properties) in saved.items():
+        p=rig.pose.bones[bone]
+        p.matrix_basis=matrix
+        for prop,value in properties.items():
+            p[prop]=value
+    scene.tool_settings.use_keyframe_insert_auto=False
+    if not bpy.app.background:
+        _draw=bpy.types.SpaceView3D.draw_handler_add(banner,(),'WINDOW','POST_PIXEL')
+    step(0)
+    return prepared[-1]
+
+
+def start(context):
+    global _state,_draw
+    stop()
+    scene=context.scene;rig=scene.rbc_armature
+    if not rig:raise RuntimeError('Choose the character rig in Export Avatar')
+    if rig.mode=='EDIT':raise RuntimeError('Finish editing reference bones before previewing a face pose')
+    if scene.frame_current==0 and scene.frame_subframe==0:raise RuntimeError('Choose a face-pose frame after frame 0')
+    if context.screen and context.screen.is_animation_playing:raise RuntimeError('Stop timeline playback before previewing a face pose')
+    current=scene.frame_current;sub=scene.frame_subframe
+    saved=pose(rig)
+    transforms={p.name:(tuple(p.location),tuple(p.rotation_euler),tuple(p.rotation_quaternion),tuple(p.rotation_axis_angle),tuple(p.scale),p.rotation_mode) for p in rig.pose.bones}
+    auto_key=scene.tool_settings.use_keyframe_insert_auto
+    helpers=follow_helpers(rig,preview_names(rig,saved,saved))
+    # Sampling animation evaluates the real frame-0 neutral; Blender's rest pose
+    # is not necessarily the authored neutral FACS pose.
+    try:
+        scene.frame_set(0);context.view_layer.update();neutral=pose(rig);follow_neutral=resolved_follow_pose(rig,helpers)
+    finally:scene.frame_set(current,subframe=sub);context.view_layer.update()
+    target=saved
+    names=preview_names(rig,neutral,target)
+    animation=rig.animation_data
+    action=animation.action if animation else None;slot=animation.action_slot if animation else None
+    nla=[(track,track.mute) for track in animation.nla_tracks] if animation else []
+    if animation:
+        animation.action=None
+        for track,_ in nla:track.mute=True
+    for name,(basis,props) in saved.items():
+        p=rig.pose.bones.get(name)
+        if p:
+            p.matrix_basis=basis
+            for k,v in props.items():p[k]=v
+    rig.update_tag();context.view_layer.update()
+    follow_target=resolved_follow_pose(rig,helpers)
+    scene.tool_settings.use_keyframe_insert_auto=False
+    _state={'transforms':transforms,'auto_key':auto_key,'scene':scene,'rig':rig,'frame':(current,sub),'saved':saved,'neutral':neutral,'target':target,'names':names,'action':action,'slot':slot,'nla':nla,'started':_clock.sample(time.monotonic(),app_focus.is_foreground(time.monotonic())),'timer':None,'follow_neutral':follow_neutral,'follow_target':follow_target,'constraints':[]}
+    # Bake only the preview's follow helpers; blend their resolved motion once.
+    # Their live drivers and every original action remain intact.
+    for name in helpers:
+        for constraint in rig.pose.bones[name].constraints:
+            _state['constraints'].append((constraint,constraint.mute));constraint.mute=True
+    if not bpy.app.background:_draw=bpy.types.SpaceView3D.draw_handler_add(banner,(),'WINDOW','POST_PIXEL')
+    step(0);redraw()
+
+def step(elapsed=None):
+    state=_state
+    if not state:return False
+    scene=state['scene'];rig=state['rig']
+    if elapsed is None:
+        now=time.monotonic();foreground=app_focus.is_foreground(now)
+        elapsed=_clock.sample(now,foreground)-state['started']
+        if not foreground:return True
+    if 'clip' in state:
+        from . import check_face
+        delta=max(0.,elapsed-state['last_elapsed'])
+        state['last_elapsed']=elapsed
+        if state['paused']:return True
+        if not state['paused']:
+            position=state['position']+delta*scene.rbx_check_face_speed
+            duration=state['clip'][1]
+            if scene.rbx_check_face_loop:
+                position %= duration
+            elif position>=duration:
+                stop()
+                return False
+            state['position']=position
+        apply_clip_position(state)
+        return True
+    phase=cycle_value(elapsed,scene.rbx_face_preview_speed,scene.rbx_face_preview_bounce,scene.rbx_face_preview_pause,scene.rbx_face_preview_loop,scene.rbx_face_preview_hold)
+    if phase is None:stop();return False
+    value=phase if phase<=1 else 2-phase
+    weight=ease(value,scene.rbx_face_preview_ease_in,scene.rbx_face_preview_ease_out)
+    for name in state['names']:
+        p=rig.pose.bones.get(name)
+        if not p or name not in state['neutral'] or name not in state['target']:continue
+        a,ap=state['neutral'][name];b,bp=state['target'][name]
+        p.matrix_basis=blend_matrix(a,b,weight)
+        for key,value in bp.items():
+            if key in ap and key!='shape_size':p[key]=ap[key]+(value-ap[key])*weight
+    for name,a in state['follow_neutral'].items():
+        rig.pose.bones[name].matrix_basis=blend_matrix(a,state['follow_target'][name],weight)
+    rig.update_tag();bpy.context.view_layer.update();redraw();return True
+
+def stop():
+    global _state,_draw
+    state=_state;_state=None
+    if _draw is not None:
+        bpy.types.SpaceView3D.draw_handler_remove(_draw,'WINDOW');_draw=None
+    if not state:return
+    from . import viewport_text
+    viewport_text.reset_motion()
+    state['scene'].rbx_check_face_influences.clear()
+    try:
+        if state['timer']:bpy.context.window_manager.event_timer_remove(state['timer'])
+        rig=state['rig']
+        for constraint,mute in state['constraints']:constraint.mute=mute
+        state['scene'].tool_settings.use_keyframe_insert_auto=state['auto_key']
+        if rig.animation_data:rig.animation_data.action=state['action']
+        if state['action']:
+            rig.animation_data_create().action=state['action']
+            if state['slot']:rig.animation_data.action_slot=state['slot']
+        for track,mute in state['nla']:track.mute=mute
+        rig.update_tag();bpy.context.view_layer.update()
+        for name,(basis,props) in state['saved'].items():
+            p=rig.pose.bones.get(name)
+            if p:
+                p.matrix_basis=basis
+                for k,v in props.items():p[k]=v
+                loc,euler,quat,axis,scale,mode=state['transforms'][name]
+                p.rotation_mode=mode;p.location=loc;p.rotation_euler=euler;p.rotation_quaternion=quat;p.rotation_axis_angle=axis;p.scale=scale
+        rig.update_tag();bpy.context.view_layer.update();redraw()
+    except ReferenceError:pass
+
+def banner():
+    if not _state:return
+    draw_influence_overlay()
+    import blf
+    font=overlay_font()
+    blf.position(font,24,64,0);blf.size(font,18);blf.color(font,1,.62,.12,1)
+    blf.draw(font,(_state.get('clip_name') or 'FACS POSE PREVIEW')+(' (Paused)' if _state.get('paused') else '')+'  |  Space / Esc to stop')
+
+def overlay_font():
+    # Keep our font size and shadow settings separate from Blender's own labels.
+    global _font
+    if _font is None:
+        import blf
+        from pathlib import Path
+        path=Path(bpy.utils.system_resource('DATAFILES',path='fonts'))/'Inter.woff2'
+        _font=blf.load(str(path)) if path.is_file() else 0
+        if _font<0:_font=0
+    return _font
+
+
+def influence_overlay_layout(rows,x,top,right,bottom,line,scale,measure):
+    """One column anchored to Blender's visible rectangle and native text."""
+    capacity=max(0,int((top-bottom-3*line)/line))
+    names=[row.name.replace('_',' + ')+(' [unkeyed]' if row.missing else '') for row in rows]
+    column_width=min(right-x-10*scale,max([220*scale]+[measure(name)+76*scale for name in names]))
+    placed=[]
+    for i,(row,name) in enumerate(zip(rows,names)):
+        if i>=capacity:break
+        placed.append((name,row.weight,x,top-(i+1)*line,column_width))
+    return top,placed,max(0,len(rows)-capacity)
+
+
+def draw_influence_overlay():
+    state=_state
+    context=bpy.context
+    if not state or 'clip' not in state or not state.get('paused') or context.scene!=state['scene']:return
+    if not context.scene.rbx_check_face_overlay:return
+    region=context.region;space=context.space_data
+    if not region or not space or space.type!='VIEW_3D' or not space.overlay.show_overlays:return
+    import blf
+    from .viewport_text import info_anchor
+    x,anchor,right,bottom,line,font_size,scale=info_anchor(context)
+    font=overlay_font()
+    blf.size(font,font_size)
+    rows=[row for row in state['scene'].rbx_check_face_influences if row.weight>.0001]
+    top,placed,hidden=influence_overlay_layout(rows,x,anchor,right,bottom,line,scale,
+        lambda text:blf.dimensions(font,text)[0])
+    # Match Blender's small viewport labels, with a shadow over light materials.
+    colour=tuple(context.preferences.themes[0].view_3d.space.text_hi)
+    blf.enable(font,blf.SHADOW)
+    blf.shadow(font,3,0.,0.,0.,.8)
+    blf.shadow_offset(font,1,-1)
+    def text(value,x,y):
+        blf.position(font,x,y,0);blf.color(font,*colour[:3],1.);blf.draw(font,value)
+    try:
+        text('FACS Influences',x,top)
+        if not rows:text('Neutral',x,top-line)
+        for name,weight,x,y,width in placed:
+            text(name,x,y)
+            label=f'{weight*100:.1f}%'
+            text(label,x+width-14*scale-blf.dimensions(font,label)[0],y)
+        if hidden:
+            text(f'+ {hidden} more — enlarge the viewport',x,bottom+line)
+    finally:
+        blf.disable(font,blf.SHADOW)
+
+
+def apply_clip_position(state):
+    from . import check_face
+    scene=state['scene']
+    position=state['position']
+    check_face.apply(state['rig'],state['clip'],position)
+    if state['paused']:
+        refresh_influences(state)
+    state['rig'].update_tag();bpy.context.view_layer.update();redraw()
+
+
+def refresh_influences(state):
+    from . import check_face
+    entries=check_face.influences(state['clip'],state['position'])
+    rows=state['scene'].rbx_check_face_influences
+    if len(rows)!=len(entries):
+        rows.clear()
+        for _ in entries:rows.add()
+    for row,(name,weight,missing,corrective) in zip(rows,entries):
+        row.name=name;row.weight=weight;row.missing=missing;row.corrective=corrective
+
+
+def set_clip_paused(state,paused,refresh=True):
+    if paused and not state['paused']:
+        from . import viewport_text
+        viewport_text.reset_motion()
+    state['paused']=paused
+    manager=bpy.context.window_manager
+    if paused:
+        if state['timer']:
+            manager.event_timer_remove(state['timer']);state['timer']=None
+        if refresh:refresh_influences(state)
+    else:
+        now=time.monotonic()
+        state['last_elapsed']=_clock.sample(now,app_focus.is_foreground(now))-state['started']
+        if not bpy.app.background and state.get('window') and state['timer'] is None:
+            state['timer']=manager.event_timer_add(1/30,window=state['window'])
+    redraw()
+
+
+def clip_position(scene):
+    if _state and 'clip' in _state and _state['scene']==scene:
+        return 100.*_state['position']/_state['clip'][1]
+    return 0.
+
+
+def set_clip_position(scene,value):
+    if _state and 'clip' in _state and _state['scene']==scene:
+        seek_clip(value*.01*_state['clip'][1])
+
+
+def seek_clip(position):
+    state=_state
+    if not state or 'clip' not in state:return
+    state['position']=max(0.,min(state['clip'][1],position))
+    set_clip_paused(state,True,refresh=False)
+    apply_clip_position(state)
+
+
+def scrub_clip(scene,context):
+    if _state and _state['scene']==scene and 'clip' in _state and not _state.get('syncing'):
+        seek_clip(scene.rbx_check_face_position*.01*_state['clip'][1])
+
+
+class RBXSUITE_PG_face_influence(bpy.types.PropertyGroup):
+    weight:FloatProperty()
+    missing:BoolProperty()
+    corrective:BoolProperty()
+
+
+class RBXSUITE_OT_clip_control(bpy.types.Operator):
+    bl_idname='rbx_suite.clip_control'
+    bl_label='Inspect Facial Animation'
+    bl_description='Pause or resume playback; arrows jump to the nearest distinct peak expression, skipping transitions and repeated poses'
+    command:EnumProperty(items=[('PREVIOUS','Previous',''),('PAUSE','Pause / Resume',''),('NEXT','Next','')])
+    @classmethod
+    def poll(cls,context):
+        return bool(_state and 'clip' in _state and _state['scene']==context.scene)
+    def execute(self,context):
+        from .check_face import next_peak
+        state=_state
+        if self.command=='PAUSE':
+            set_clip_paused(state,not state['paused'])
+        else:
+            target=next_peak(state['clip'],state['peaks'],state['position'],self.command=='NEXT')
+            if target is not None:seek_clip(target)
+        return {'FINISHED'}
+
+
+class RBXSUITE_OT_face_preview(bpy.types.Operator):
+    bl_idname='rbx_suite.face_preview';bl_label='Preview Face Pose'
+    bl_description='Preview facial animation without changing keys; Space or Esc restores the pose'
+    clip:EnumProperty(items=[('CURRENT','Current Pose','')]+[(name,name,'') for name in CLIPS],
+                      default='CURRENT',options={'SKIP_SAVE'})
+    def execute(self,context):
+        if running():
+            if self.clip!=active_preview():
+                return {'CANCELLED'}
+            stop()
+            return {'FINISHED'}
+        try:
+            if self.clip=='CURRENT':
+                start(context)
+            else:
+                missing=start_check_face(context,self.clip)
+                if missing:
+                    self.report({'WARNING'},'Missing or unkeyed FACS poses: '+', '.join(missing))
+        except Exception as exc:stop();self.report({'ERROR'},str(exc));return {'CANCELLED'}
+        if bpy.app.background:return {'FINISHED'}
+        _state['timer']=context.window_manager.event_timer_add(1/30,window=context.window)
+        context.window_manager.modal_handler_add(self);return {'RUNNING_MODAL'}
+    def modal(self,context,event):
+        if not running():return {'FINISHED'}
+        if context.scene!=_state['scene'] or context.scene.rbc_armature!=_state['rig'] or context.scene.rbc_armature.mode=='EDIT':stop();return {'CANCELLED'}
+        if event.type in {'ESC','SPACE'} and event.value=='PRESS':stop();return {'CANCELLED'}
+        if event.type=='TIMER':
+            if _state.get('paused') or _state['timer'] is None:return {'PASS_THROUGH'}
+            try:
+                if not step():return {'FINISHED'}
+            except Exception as exc:stop();self.report({'ERROR'},str(exc));return {'CANCELLED'}
+        return {'PASS_THROUGH'}
+    def cancel(self,context):stop()
+
+@persistent
+def restore_before_change(*args):stop()
+
+def draw(layout,context):
+    header,preview=layout.panel('suite_facs_preview',default_closed=True)
+    header.label(text='Animation Preview')
+    if preview is None:
+        return
+    active=active_preview()
+    current=active=='CURRENT'
+    header,col=preview.panel('suite_face_playback',default_closed=False)
+    header.label(text='Current Pose')
+    if col:
+        col.enabled=active is None or current
+        col.operator('rbx_suite.face_preview',
+                     text='Stop Pose Preview' if current else 'Play Current Pose',
+                     icon='PAUSE' if current else 'PLAY',depress=current)
+        settings=col.column()
+        settings.enabled=active is None
+        s=context.scene
+        row=settings.row(align=True)
+        row.prop(s,'rbx_face_preview_bounce',text='Bounce')
+        row.prop(s,'rbx_face_preview_loop',text='Loop')
+        settings.prop(s,'rbx_face_preview_speed',text='Speed',slider=True)
+        settings.prop(s,'rbx_face_preview_hold',text='Hold Pose')
+        row=settings.row()
+        row.enabled=s.rbx_face_preview_loop
+        row.prop(s,'rbx_face_preview_pause',text='Pause Between Loops')
+        settings.prop(s,'rbx_face_preview_ease_in',text='Ease In',slider=True)
+        settings.prop(s,'rbx_face_preview_ease_out',text='Ease Out',slider=True)
+    header,clips=preview.panel('suite_check_face',default_closed=True)
+    header.label(text='Facial Animation')
+    if clips:
+        settings=clips.column()
+        settings.enabled=not current
+        row=settings.row(align=True)
+        row.alignment='LEFT'
+        row.use_property_split=False
+        row.prop(context.scene,'rbx_check_face_loop',text='Loop')
+        speed=settings.row(align=True)
+        speed.label(text='Playback Speed')
+        speed.prop(context.scene,'rbx_check_face_speed',text='')
+        for name in CLIPS:
+            playing=active==name
+            row=clips.row()
+            row.enabled=active is None or playing
+            row.operator('rbx_suite.face_preview',text=f'Stop {name}' if playing else name,
+                         icon='PAUSE' if playing else 'PLAY',depress=playing).clip=name
+        if _state and 'clip' in _state:
+            row=clips.row(align=True)
+            from .check_face import next_peak
+            back=row.row(align=True)
+            back.enabled=next_peak(_state['clip'],_state['peaks'],_state['position'],False) is not None
+            back.operator('rbx_suite.clip_control',text='',icon='PREV_KEYFRAME').command='PREVIOUS'
+            paused=_state['paused']
+            row.operator('rbx_suite.clip_control',text='Resume' if paused else 'Pause',
+                         icon='PLAY' if paused else 'PAUSE').command='PAUSE'
+            forward=row.row(align=True)
+            forward.enabled=next_peak(_state['clip'],_state['peaks'],_state['position'],True) is not None
+            forward.operator('rbx_suite.clip_control',text='',icon='NEXT_KEYFRAME').command='NEXT'
+            clips.prop(context.scene,'rbx_check_face_position',text='Position',slider=True)
+            clips.label(text=f"{_state['position']:.2f} / {_state['clip'][1]:.2f} s")
+            overlay=clips.row()
+            overlay.alignment='LEFT'
+            overlay.use_property_split=False
+            overlay.prop(context.scene,'rbx_check_face_overlay',text='FACS Influences')
+
+PROPS={'rbx_check_face_overlay':BoolProperty(name='FACS Influences',description='Show FACS names and percentages beneath the viewport statistics only while facial animation is paused',default=True,update=lambda self,context:redraw()),'rbx_check_face_speed':FloatProperty(name='Speed',description='Facial animation playback multiplier; 1 is normal speed',default=1.,min=.1,max=4.),'rbx_check_face_position':FloatProperty(name='Position',description='Scrub the facial animation and pause at this position',default=0,min=0,max=100,get=clip_position,set=set_clip_position,options={'SKIP_SAVE'}),'rbx_check_face_influences':CollectionProperty(type=RBXSUITE_PG_face_influence,options={'SKIP_SAVE'}),'rbx_check_face_influence_index':IntProperty(options={'SKIP_SAVE'}),'rbx_check_face_loop':BoolProperty(name='Loop',description='Repeat the facial test clip until stopped',default=False),'rbx_face_preview_hold':FloatProperty(name='Hold Pose',description='Seconds to hold the current face pose before returning or starting the next cycle; independent of playback speed',default=0,min=0,max=30,subtype='TIME'),'rbx_face_preview_pause':FloatProperty(name='Loop Pause',description='Seconds to hold after each complete loop; bounce holds the neutral pose',default=0,min=0,max=30,subtype='TIME'),'rbx_face_preview_bounce':BoolProperty(default=False),'rbx_face_preview_loop':BoolProperty(default=True),'rbx_face_preview_speed':FloatProperty(default=1,min=.1,max=4),'rbx_face_preview_ease_in':FloatProperty(name='Ease In',description='Slow start strength; zero gives a linear start',default=1,min=0,max=1),'rbx_face_preview_ease_out':FloatProperty(name='Ease Out',description='Slow finish strength; zero gives a linear finish',default=1,min=0,max=1)}
+HANDLERS=('save_pre','load_pre','undo_pre','render_pre','frame_change_pre')
+CLASSES=(RBXSUITE_PG_face_influence,RBXSUITE_OT_clip_control,RBXSUITE_OT_face_preview)
+
+def register():
+    for cls in CLASSES:bpy.utils.register_class(cls)
+    for name,prop in PROPS.items():setattr(bpy.types.Scene,name,prop)
+    for name in HANDLERS:getattr(bpy.app.handlers,name).append(restore_before_change)
+def unregister():
+    global _font
+    stop()
+    if _font not in (None,0):
+        import blf
+        blf.unload(_font)
+    _font=None
+    for name in HANDLERS:
+        handlers=getattr(bpy.app.handlers,name)
+        if restore_before_change in handlers:handlers.remove(restore_before_change)
+    for name in PROPS:
+        if hasattr(bpy.types.Scene,name):delattr(bpy.types.Scene,name)
+    for cls in reversed(CLASSES):
+        if getattr(cls,'is_registered',False):bpy.utils.unregister_class(cls)
+

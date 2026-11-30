@@ -1,0 +1,480 @@
+"""Pose-list UI backed by export-only rig settings, with legacy mapping support."""
+import re
+
+import bpy
+from .pose_data import entries, append_pose, disabled_poses, preference_owner, sync_markers, DISABLED_KEY
+
+_signature = None
+_allowed = ()
+_combination_items = ()
+
+
+def active(context):
+    body=getattr(context.scene,'rbx_avatar_source',None)
+    if body:
+        from ...facs_workflow import store
+        return store(body,context.scene)
+    obj=context.active_object
+    if obj and obj.type=='ARMATURE':return getattr(obj,'rbc_facs_body',None)
+    return obj if obj and obj.type=='MESH' else None
+
+
+def display_entries(obj):
+    poses = entries(obj)
+    return [(0, 'Frame0', 'Neutral'), *poses] if poses else []
+
+
+def refresh(context):
+    global _signature
+    wm = context.window_manager
+    obj = active(context)
+    values = display_entries(obj)
+    disabled = disabled_poses(obj)
+    signature = (obj.as_pointer() if obj else 0, tuple(values), frozenset(disabled))
+    if signature != _signature or len(wm.roblox_facs_rows) != len(values):
+        wm.roblox_facs_rows.clear()
+        for frame, key, name in values:
+            row = wm.roblox_facs_rows.add()
+            row.name = name
+            row.frame = frame
+            row.enabled = name not in disabled or frame == 0
+        _signature = signature
+        # Keep an enabled preview of markers aligned with the displayed object.
+        from . import refresh_facs_markers
+        refresh_facs_markers(context)
+        for window in wm.windows:
+            for area in window.screen.areas:
+                if area.type == 'VIEW_3D':
+                    area.tag_redraw()
+
+
+def tick():
+    try:
+        refresh(bpy.context)
+    except (AttributeError, ReferenceError):
+        pass
+    return 0.25
+
+
+class ROBLOXFACS_PG_pose_row(bpy.types.PropertyGroup):
+    frame: bpy.props.IntProperty()
+    enabled: bpy.props.BoolProperty(default=True)
+
+
+class ROBLOXFACS_UL_poses(bpy.types.UIList):
+    use_filter_show: bpy.props.BoolProperty(default=True)
+    invert_search: bpy.props.BoolProperty(name='Invert search', default=False)
+
+    def draw_filter(self, context, layout):
+        row = layout.row(align=True)
+        row.prop(self, 'filter_name', text='', icon='VIEWZOOM')
+        row.prop(self, 'invert_search', text='', icon='ARROW_LEFTRIGHT')
+
+    def filter_items(self, context, data, propname):
+        items = getattr(data, propname)
+        query = self.filter_name.casefold().strip()
+        flags = [self.bitflag_filter_item if ((query in item.name.casefold()) != self.invert_search)
+                 else 0 for item in items] if query else [self.bitflag_filter_item] * len(items)
+        return flags, []
+
+    def draw_item(self, context, layout, data, item, icon, active_data,
+                  active_propname, index):
+        layout.context_pointer_set('rbx_facs_pose_item', item)
+        row = layout.split(factor=0.18)
+        row.active = item.enabled
+        row.label(text=str(item.frame))
+        row.label(text=item.name)
+
+
+def playhead_pose_index(wm):
+    scene = bpy.context.scene
+    if scene is None or scene.frame_subframe != 0:
+        return -1
+    return next((index for index, row in enumerate(wm.roblox_facs_rows)
+                 if row.frame == scene.frame_current), -1)
+
+
+def select_pose_frame(wm, index):
+    scene = bpy.context.scene
+    if scene is None or not 0 <= index < len(wm.roblox_facs_rows):
+        return
+    frame = wm.roblox_facs_rows[index].frame
+    if scene.frame_current != frame or scene.frame_subframe != 0:
+        scene.frame_set(frame)
+
+
+# A leading + denotes a left/right pair.
+POSE_COLUMNS = (
+    ('Mouth', ('+LipCornerPuller', '+LipCornerDown', '+LipStretcher', '+Dimpler', '+UpperLipRaiser', '+LowerLipDepressor',
+               'ChinRaiser', 'ChinRaiserUpperLip', 'Pucker', 'FlatPucker', 'Funneler', 'LipsTogether', 'LipPresser', 'UpperLipSuck', 'LowerLipSuck', 'MouthLeft', 'MouthRight',
+               '+CheekRaiser', '+CheekPuff')),
+    ('Eyes', ('EyesLookLeft', 'EyesLookRight', 'EyesLookUp', 'EyesLookDown', '+EyeClosed', '+EyeUpperLidRaiser')),
+)
+SECONDARY_GROUPS = {
+    'Eyes': (
+        ('Brows', ('+InnerBrowRaiser', '+OuterBrowRaiser', '+BrowLowerer', 'Corrugator')),
+        ('Tongue', ('TongueUp', 'TongueDown', 'TongueOut')),
+        ('Jaw', ('JawDrop', 'JawLeft', 'JawRight')),
+    ),
+    'Mouth': (('Nose', ('+NoseWrinkler',)),),
+}
+
+
+def pose_label(name):
+    return re.sub(r'(?<=[a-z])(?=[A-Z])', ' ', name)
+
+
+
+GROUP_POSES = {
+    heading.lower(): tuple(name for key in keys for name in (
+        ('Left' + key[1:], 'Right' + key[1:]) if key.startswith('+') else (key,)))
+    for heading, keys in (*POSE_COLUMNS, *(group for groups in SECONDARY_GROUPS.values() for group in groups))
+}
+
+
+def combination_choices(self, context):
+    return _combination_items
+
+
+def bulk_selection(operator, value):
+    core = {item[0] for item in _allowed[:17]}
+    for row in [*operator.rows, *operator.combinations]:
+        if value == 1:
+            row.enabled = row.name in core
+        elif value == 2:
+            row.enabled = True
+
+
+def combination_components(operator):
+    return [name for name in (operator.first, operator.second, operator.third) if name != 'NONE']
+
+
+def combination_error(operator):
+    components = combination_components(operator)
+    selected = {row.name for row in operator.rows if row.enabled}
+    if len(set(components)) != len(components) or len(components) < 2 or not set(components) <= selected:
+        return 'Choose two or three distinct, enabled base poses'
+    if any(set(row.name.split('_')) == set(components) for row in operator.combinations):
+        return 'This combination is already in the list'
+    return ''
+
+
+def edit_combinations(operator, value):
+    rows = operator.combinations
+    if value == 1 and not combination_error(operator):
+        row = rows.add()
+        row.name = '_'.join(sorted(combination_components(operator)))
+        row.frame = -1
+        row.enabled = True
+        operator.combination_index = len(rows) - 1
+        operator.first = operator.second = operator.third = 'NONE'
+    elif value == 2 and 0 <= operator.combination_index < len(rows):
+        index = operator.combination_index
+        rows.remove(index)
+        operator.combination_index = min(index, len(rows) - 1)
+    elif value == 3:
+        rows.clear()
+        operator.combination_index = -1
+
+
+
+class ROBLOXFACS_OT_select_combination(bpy.types.Operator):
+    bl_idname = 'roblox_facs.select_combination'
+    bl_label = 'Select Combination'
+    bl_options = {'INTERNAL'}
+
+    index: bpy.props.IntProperty(min=0)
+
+    def execute(self, context):
+        dialog = getattr(context, 'facs_manage_dialog', None)
+        if dialog is None or self.index >= len(dialog.combinations):
+            return {'CANCELLED'}
+        dialog.combination_index = self.index
+        return {'FINISHED'}
+
+
+class ROBLOXFACS_PT_add_combination(bpy.types.Panel):
+    bl_idname = 'ROBLOXFACS_PT_add_combination'
+    bl_label = 'Add Combination'
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'HEADER'
+    bl_ui_units_x = 16
+
+    @classmethod
+    def poll(cls, context):
+        return getattr(context, 'facs_manage_dialog', None) is not None
+
+    def draw(self, context):
+        dialog = context.facs_manage_dialog
+        picker = self.layout.column(align=True)
+        for field, label in (('first', 'First'), ('second', 'Second'), ('third', 'Third (Optional)')):
+            line = picker.split(factor=0.32, align=True)
+            line.label(text=label)
+            line.prop(dialog, field, text='')
+        add = self.layout.row()
+        add.enabled = not combination_error(dialog)
+        # This edits the parent dialog's staged data while both popups are open.
+        add.prop_enum(dialog, 'combination_command', 'ADD', text='Add Combination')
+        if dialog.combination_index >= 0 and not combination_components(dialog):
+            item = dialog.combinations[dialog.combination_index]
+            if item.frame < 0:
+                self.layout.label(text='Added to Manage Poses', icon='CHECKMARK')
+
+
+class ROBLOXFACS_OT_manage_poses(bpy.types.Operator):
+    bl_idname = 'roblox_facs.manage_poses'
+    bl_label = 'FACS Poses'
+    bl_description = 'Add base poses, enable or disable poses, and add a combination pose'
+    bl_options = {'INTERNAL', 'UNDO'}
+
+    rows: bpy.props.CollectionProperty(type=ROBLOXFACS_PG_pose_row)
+    combinations: bpy.props.CollectionProperty(type=ROBLOXFACS_PG_pose_row)
+    combination_index: bpy.props.IntProperty(default=-1, min=-1, options={'SKIP_SAVE'})
+    manage_existing: bpy.props.BoolProperty(options={'HIDDEN', 'SKIP_SAVE'})
+    combination_command: bpy.props.EnumProperty(
+        items=[
+            ('IDLE', 'Idle', '', 0),
+            ('ADD', 'Add Combination', 'Add the selected base poses as a combination', 1),
+            ('REMOVE', 'Remove Combination', 'Remove the selected combination', 2),
+            ('CLEAR', 'Remove All Combinations', 'Remove all combination poses', 3),
+        ],
+        get=lambda self: 0,
+        set=edit_combinations,
+        options={'SKIP_SAVE'})
+    base: bpy.props.EnumProperty(name='Base Poses', items=[
+        ('KEEP', 'Keep Current', 'Manage existing pose selections'),
+        ('CORE', 'Core Poses', 'Add the 17 required base poses'),
+        ('ALL', 'All Poses', 'Add all 50 base poses')])
+    bulk: bpy.props.EnumProperty(items=[
+        ('IDLE', 'Idle', '', 0),
+        ('DESELECT', 'Deselect All', 'Uncheck every optional pose', 1),
+        ('SELECT', 'Select All', 'Check every optional pose', 2)],
+        get=lambda self: 0, set=bulk_selection, options={'SKIP_SAVE'})
+    first: bpy.props.EnumProperty(name='First Pose', items=combination_choices)
+    second: bpy.props.EnumProperty(name='Second Pose', items=combination_choices)
+    third: bpy.props.EnumProperty(name='Third Pose', items=combination_choices)
+
+    @classmethod
+    def poll(cls, context):
+        obj = active(context)
+        return obj is not None and obj.is_editable
+
+    def invoke(self, context, event):
+        obj = active(context)
+        disabled = disabled_poses(obj)
+        self.rows.clear()
+        self.combinations.clear()
+        self.combination_index = -1
+        existing = {name: frame for frame, _, name in entries(obj)}
+        self.manage_existing = bool(existing)
+        if existing:
+            core_names = {item[0] for item in _allowed[:17]}
+            base_names = [name for group in GROUP_POSES.values() for name in group]
+            for name in base_names:
+                row = self.rows.add()
+                row.frame = existing.get(name, -1)
+                row.name = name
+                row.enabled = name in core_names or (name in existing and name not in disabled)
+            for name, frame in existing.items():
+                if '_' in name and name not in base_names:
+                    row = self.combinations.add()
+                    row.name = name
+                    row.frame = frame
+                    row.enabled = name not in disabled
+        self.base = 'KEEP' if self.rows else 'CORE'
+        self.first = self.second = self.third = 'NONE'
+        title = 'Manage Poses' if self.rows else 'Add Poses'
+        return context.window_manager.invoke_props_dialog(self, width=380 if self.rows else 370, title=title)
+
+    def draw(self, context):
+        layout = self.layout
+        if self.rows:
+            bulk = layout.row()
+            bulk.prop_enum(self, 'bulk', 'DESELECT')
+            bulk.prop_enum(self, 'bulk', 'SELECT')
+        else:
+            row = layout.row(align=True)
+            row.prop_enum(self, 'base', 'CORE', text='Core Poses')
+            row.prop_enum(self, 'base', 'ALL', text='All Poses')
+        if self.rows:
+            pose_panels = layout.column(align=True)
+            panel = pose_panels.box()
+            from .descriptions import icon_value
+            panel.label(text='Combination Poses', icon_value=icon_value('combination'))
+            panel.separator(type='LINE', factor=0.45)
+            row = panel.row()
+            combinations = row.box().column(align=True)
+            if not self.combinations:
+                combinations.label(text='No combinations')
+            for index, item in enumerate(self.combinations):
+                line = combinations.row(align=True)
+                line.prop(item, 'enabled', text='')
+                name = ' + '.join(pose_label(part) for part in item.name.split('_'))
+                selection = line.row(align=True)
+                selection.operator_context = 'EXEC_DEFAULT'
+                selection.context_pointer_set('facs_manage_dialog', self.properties)
+                selected = index == self.combination_index
+                selection.operator('roblox_facs.select_combination', text=name,
+                                   emboss=selected, depress=selected).index = index
+            visible_rows = max(1, len(self.combinations))
+            if visible_rows < 3:
+                spacer = combinations.row()
+                spacer.scale_y = 2.7 - visible_rows
+                spacer.label(text='')
+            buttons = row.column()
+            pair = buttons.column(align=True)
+            pair.context_pointer_set('facs_manage_dialog', self.properties)
+            pair.popover(panel='ROBLOXFACS_PT_add_combination', text='', icon='ADD')
+            remove = pair.row(align=True)
+            remove.enabled = 0 <= self.combination_index < len(self.combinations)
+            remove.prop_enum(self, 'combination_command', 'REMOVE', text='', icon='REMOVE')
+            buttons.separator()
+            clear = buttons.row()
+            clear.enabled = bool(self.combinations)
+            clear.prop_enum(self, 'combination_command', 'CLEAR', text='', icon='TRASH')
+            pose_panels.separator()
+            poses = {row.name: row for row in self.rows}
+            base_names = [item[0] for item in _allowed]
+            core = set(base_names[:17])
+            grid = pose_panels.row()
+            for heading, items in POSE_COLUMNS:
+                column = grid.column(align=True)
+                sections = ((heading, items), *SECONDARY_GROUPS.get(heading, ()))
+                for index, (section, _) in enumerate(sections):
+                    if index:
+                        column.separator()
+                    panel = column.box()
+                    panel.label(text=section, icon_value=icon_value(section.lower()))
+                    panel.separator(type='LINE', factor=0.45)
+                    rows = panel.column(align=True)
+                    for name in GROUP_POSES[section.lower()]:
+                        option = rows.row(align=True)
+                        option.enabled = name not in core
+                        option.prop(poses[name], 'enabled', text=pose_label(name))
+                if heading == 'Eyes':
+                    enabled_count = sum(poses[name].enabled for name in base_names)
+                    column.separator()
+                    summary = column.box().column(align=True)
+                    summary.scale_y = 0.9
+                    summary.label(text='Pose Summary')
+                    summary.separator(type='LINE', factor=0.45)
+                    summary.label(text=f'Enabled Poses  {enabled_count} / {len(base_names)}')
+
+        layout.separator(factor=0.5)
+        footer = layout.row(align=True)
+        footer.scale_y = 1.2
+        # Confirm the staged edits directly instead of invoking a second dialog.
+        footer.operator_context = 'EXEC_DEFAULT'
+        confirm = footer.template_popup_confirm(
+            self.bl_idname, text='OK', cancel_text='Cancel')
+        confirm.base = self.base
+        confirm.manage_existing = self.manage_existing
+        for source, target in ((self.rows, confirm.rows), (self.combinations, confirm.combinations)):
+            for item in source:
+                copy = target.add()
+                copy.name = item.name
+                copy.frame = item.frame
+                copy.enabled = item.enabled
+
+    def execute(self, context):
+        obj = active(context)
+        existing = {name: key for _, key, name in entries(obj)}
+        names = set(existing)
+        disabled = disabled_poses(obj) & names
+        base_names = [item[0] for item in _allowed]
+        required = base_names[:17]
+        additions = {'KEEP': required if self.manage_existing else [],
+                     'CORE': required, 'ALL': base_names}[self.base]
+        additions = [name for name in additions if name not in names]
+        core = set(required)
+        for row in self.rows:
+            if row.enabled or row.name in core:
+                disabled.discard(row.name)
+                if row.name not in names and row.name in base_names and row.name not in additions:
+                    additions.append(row.name)
+            elif row.name in names:
+                disabled.add(row.name)
+        removed = set()
+        if self.manage_existing:
+            kept = {row.name for row in self.combinations}
+            removed = {name for name in names - kept if '_' in name and name not in base_names}
+            disabled.difference_update(removed)
+            for row in self.combinations:
+                if row.enabled:
+                    disabled.discard(row.name)
+                elif row.name in names:
+                    disabled.add(row.name)
+                if row.name not in names:
+                    additions.append(row.name)
+        owner = preference_owner(obj)
+        if disabled:
+            owner[DISABLED_KEY] = sorted(disabled)
+        elif DISABLED_KEY in owner:
+            del owner[DISABLED_KEY]
+        for name in additions:
+            if name not in names:
+                frame = append_pose(obj, context.scene, name)
+                context.scene.frame_end = max(context.scene.frame_end, frame)
+        for name in removed:
+            del obj[existing[name]]
+        sync_markers(context.scene, obj)
+        refresh(context)
+        return {'FINISHED'}
+
+
+def draw_pose_actions(layout, obj, has_poses):
+    actions = layout.row(align=True)
+    actions.enabled = obj.is_editable
+    actions.operator('roblox_facs.manage_poses', text='Manage Poses' if has_poses else 'Add Poses')
+    if has_poses:
+        actions.operator('object.remove_facs_poses', text='', icon='TRASH')
+
+
+def draw(layout, context):
+    body = layout
+    obj = active(context)
+    if obj is None:
+        body.label(text='Select an object', icon='INFO')
+        return
+    wm = context.window_manager
+    values = display_entries(obj)
+    expected = (obj.as_pointer(), tuple(values), frozenset(disabled_poses(obj)))
+    if expected != _signature:
+        body.label(text='Updating pose list...', icon='TIME')
+        return
+    frame = body.column(align=True)
+    frame.template_list('ROBLOXFACS_UL_poses', 'pose_slots_v2', wm, 'roblox_facs_rows',
+                        wm, 'roblox_facs_row_index', rows=6, sort_lock=True)
+    draw_pose_actions(frame, obj, bool(values))
+
+
+
+classes = (ROBLOXFACS_PG_pose_row, ROBLOXFACS_UL_poses, ROBLOXFACS_OT_select_combination,
+           ROBLOXFACS_PT_add_combination, ROBLOXFACS_OT_manage_poses)
+
+
+def register(poses):
+    global _allowed, _combination_items, _signature
+    _allowed = tuple((pose, pose, '', index + 1) for index, pose in enumerate(poses))
+    _combination_items = (('NONE', 'None', '', 0), *((key, pose_label(key), desc, index)
+                          for key, _, desc, index in _allowed))
+    _signature = None
+    for cls in classes:
+        bpy.utils.register_class(cls)
+    bpy.types.WindowManager.roblox_facs_rows = bpy.props.CollectionProperty(
+        type=ROBLOXFACS_PG_pose_row, options={'SKIP_SAVE'})
+    bpy.types.WindowManager.roblox_facs_row_index = bpy.props.IntProperty(
+        min=-1, options={'SKIP_SAVE'}, get=playhead_pose_index, set=select_pose_frame)
+    bpy.app.timers.register(tick, first_interval=0.1, persistent=True)
+
+
+def unregister():
+    global _signature
+    if bpy.app.timers.is_registered(tick):
+        bpy.app.timers.unregister(tick)
+    for name in ('roblox_facs_rows', 'roblox_facs_row_index'):
+        if hasattr(bpy.types.WindowManager, name):
+            delattr(bpy.types.WindowManager, name)
+    for cls in reversed(classes):
+        bpy.utils.unregister_class(cls)
+    _signature = None

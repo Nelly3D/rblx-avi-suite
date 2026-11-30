@@ -1,0 +1,1 @@
+Roblox Higher-Fidelity Mannequin reference model. Rendered locally as grey placement illustrations with a green target marker. Source: https://prod.docsiteassets.roblox.com/assets/art/reference-files/Mannequin-HigherFidelity.zip
