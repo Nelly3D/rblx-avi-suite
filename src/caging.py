@@ -553,10 +553,25 @@ def repair_wire_clearance(context, wire, parts):
         for face_id, triangle_id in overlaps:
             normal = -normals[triangle_id] if flip else normals[triangle_id]
             surface = coords[triangles[triangle_id][0]]
-            for i in faces[face_id]:
+            face = faces[face_id]
+            moved = False
+            for i in face:
                 depth = margin + (surface-values[i]).dot(normal)
                 if depth > 0:
+                    moved = True
                     shifts.setdefault(i, []).append(normal * min(depth, height*.004))
+            if not moved:
+                # A convex body feature pokes through the face between its corners:
+                # lift the whole face by how far the body rises above it.
+                corners = [values[i] for i in face]
+                center = sum(corners, Vector())/len(corners)
+                lift = (corners[1]-corners[0]).cross(corners[-1]-corners[0]).normalized()
+                if lift.dot(normal) < 0:
+                    lift = -lift
+                rise = max((coords[v]-center).dot(lift) for v in triangles[triangle_id]) + margin
+                if rise > 0:
+                    for i in face:
+                        shifts.setdefault(i, []).append(lift * min(rise, height*.004))
         if not shifts:
             break
         trial = values[:]
@@ -606,7 +621,6 @@ def join_preview(context, parts):
     if obj.parent:
         mod = obj.modifiers.new('Armature','ARMATURE')
         mod.object = obj.parent
-    repair_wire_clearance(context,obj,parts)
     from .cage_drag import body_surfaces
     from .cage_contours import posed_matrix
     trees,margin = body_surfaces(context,obj)
@@ -626,6 +640,8 @@ def join_preview(context, parts):
             hit,normal,_,_ = min((trees[n].find_nearest(point) for n in (first,second)),key=lambda x:x[3])
             vertex.co = matrix.inverted_safe() @ (hit+normal*margin)
     obj.data.update()
+    # Resolve clearance last so joint snapping cannot push faces back into the body.
+    repair_wire_clearance(context,obj,parts)
     for part in parts:
         part.hide_set(True)
     return obj
