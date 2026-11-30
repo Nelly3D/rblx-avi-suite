@@ -219,6 +219,8 @@ class RBXSUITE_OT_mirror_pose(MirrorSettingsUI, bpy.types.Operator):
 # Pose menu labels. Keep them here so they are easy to rename.
 FLIP_CURRENT_LABEL = 'Flip Pose to Other Side'
 FLIP_ALL_LABEL = 'Flip All Poses to Other Side'
+GO_TO_LABEL = 'Go to Other Side Pose'
+AUTO_FLIP_LABEL = 'Auto Flip to Other Side'
 
 
 def flip_setup(context):
@@ -257,7 +259,7 @@ def pose_sides(name):
             any(part.startswith('Right') or part.endswith('Right') for part in parts))
 
 
-def flip_poses(context, scene, body, animation, pairs, frames, jobs):
+def flip_poses(context, scene, body, animation, pairs, frames, jobs, jump=True):
     """Flip each (source, target) pose pair. Reads every source before writing.
 
     Returns the list of (target name, target frame, added). Raises on failure;
@@ -301,7 +303,7 @@ def flip_poses(context, scene, body, animation, pairs, frames, jobs):
         raise
     finally:
         animation.use_nla = nla
-        if finished and len(plan) == 1:
+        if finished and jump and len(plan) == 1:
             scene.frame_set(plan[0][2])
         else:
             scene.frame_set(original_frame, subframe=subframe)
@@ -328,7 +330,7 @@ def flip_single(operator, context, source_name):
         return {'CANCELLED'}
     try:
         (_, target, _), = flip_poses(context, scene, body, animation, pairs, frames,
-                                     [(source_name, target_name)])
+                                     [(source_name, target_name)], jump=False)
     except Exception as error:
         return report_failure(operator, error)
     operator.report({'INFO'}, f'Mirrored to {pose_list.pose_label(target_name)} on frame {target}')
@@ -366,7 +368,7 @@ class RBXSUITE_OT_flip_current_pose(bpy.types.Operator):
     bl_idname = 'rbx_suite.flip_current_pose'
     bl_label = FLIP_CURRENT_LABEL
     bl_description = ('Flip the facial pose shown at the playhead into its matching pose '
-                      'on the other side, then jump to it')
+                      'on the other side. The playhead stays on this pose')
     bl_options = {'REGISTER', 'UNDO'}
 
     @classmethod
@@ -382,6 +384,32 @@ class RBXSUITE_OT_flip_current_pose(bpy.types.Operator):
             self.report({'WARNING'}, f'{pose_list.pose_label(name)} has no pose on the other side')
             return {'CANCELLED'}
         return flip_single(self, context, name)
+
+
+class RBXSUITE_OT_go_to_counterpart(bpy.types.Operator):
+    bl_idname = 'rbx_suite.go_to_counterpart'
+    bl_label = GO_TO_LABEL
+    bl_description = 'Move the playhead to the matching pose on the other side'
+    bl_options = {'REGISTER'}
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'POSE'
+
+    def execute(self, context):
+        name = current_pose_name(context)
+        target = counterpart(name) if name else None
+        try:
+            _, body = selected_pair(context)
+        except ValueError as error:
+            self.report({'WARNING'}, str(error))
+            return {'CANCELLED'}
+        frames = {pose: frame for frame, _, pose in pose_data.entries(body)}
+        if not target or target not in frames:
+            self.report({'WARNING'}, 'Move the playhead to a sided pose whose other side exists')
+            return {'CANCELLED'}
+        context.scene.frame_set(frames[target])
+        return {'FINISHED'}
 
 
 class RBXSUITE_OT_flip_all_poses(bpy.types.Operator):
@@ -487,7 +515,11 @@ class _MenuSelf:
 def draw_flip_items(layout):
     layout.separator()
     layout.operator('rbx_suite.flip_current_pose', icon='ARROW_LEFTRIGHT')
+    layout.operator('rbx_suite.go_to_counterpart', icon='FRAME_NEXT')
     layout.operator('rbx_suite.flip_all_poses', text=FLIP_ALL_LABEL, icon='POSE_HLT')
+    scene = bpy.context.scene
+    if scene is not None and hasattr(scene, 'rbx_auto_flip_poses'):
+        layout.prop(scene, 'rbx_auto_flip_poses', text=AUTO_FLIP_LABEL)
 
 
 def wrap_pose_menu_draw(original):
@@ -544,18 +576,131 @@ def draw_counterpart_menu(menu, context):
 
 CLASSES = (RBXSUITE_PG_mirror_settings, RBXSUITE_PG_mirror_pose_row, RBXSUITE_UL_mirror_poses,
            RBXSUITE_OT_mirror_settings, RBXSUITE_OT_mirror_pose, RBXSUITE_OT_mirror_to_counterpart,
-           RBXSUITE_OT_flip_current_pose, RBXSUITE_OT_flip_all_poses)
+           RBXSUITE_OT_flip_current_pose, RBXSUITE_OT_go_to_counterpart, RBXSUITE_OT_flip_all_poses)
+
+
+# ---------------------------------------------------------------------------
+# Auto Flip to Other Side: when a keyed edit changes the sided pose shown at the
+# playhead, flip it into its existing counterpart. Event driven: the depsgraph
+# handler only notices Action updates and schedules one short debounced timer.
+
+_auto = {'busy': False, 'pending': False, 'seen': {}}
+AUTO_DELAY = 0.4
+
+
+def _signature(pairs):
+    """One comparable entry per control pair, so only edited controls are flipped."""
+    values = sample_pose(pairs, follow=True)
+    return tuple((tuple(round(v, 5) for row in matrix for v in row),
+                  tuple(sorted((k, round(float(v), 5)) for k, v in follow.items())))
+                 for matrix, follow in values)
+
+
+def _auto_target(context):
+    """(rig, body, animation, pairs, frames, source, target) for the pose at the playhead, or None."""
+    from . import pose_preview
+    scene = context.scene
+    if scene is None or not getattr(scene, 'rbx_auto_flip_poses', False) or pose_preview.running():
+        return None
+    screen = getattr(context, 'screen', None)
+    if screen is not None and screen.is_animation_playing:
+        return None
+    name = current_pose_name(context)
+    target = counterpart(name) if name else None
+    if not target:
+        return None
+    try:
+        rig, body, animation, pairs, frames = flip_setup(context)
+    except (ValueError, KeyError):
+        return None
+    if rig.mode != 'POSE' or target not in frames or name not in frames:
+        return None
+    return rig, body, animation, pairs, frames, name, target
+
+
+def _remember(context):
+    found = _auto_target(context)
+    if found:
+        rig, *_, pairs, _, name, _ = found
+        _auto['seen'][(rig.name, rig.animation_data.action.name, name)] = _signature(pairs)
+
+
+def _run_auto_flip():
+    _auto['pending'] = False
+    if _auto['busy']:
+        return None
+    context = bpy.context
+    found = _auto_target(context)
+    if not found:
+        return None
+    rig, body, animation, pairs, frames, name, target = found
+    key = (rig.name, animation.action.name, name)
+    signature = _signature(pairs)
+    previous = _auto['seen'].get(key)
+    _auto['seen'][key] = signature
+    if previous is None or previous == signature:
+        return None
+    edited = [pair for pair, old, new in zip(pairs, previous, signature) if old != new]
+    _auto['busy'] = True
+    try:
+        flip_poses(context, context.scene, body, animation, edited, frames, [(name, target)], jump=False)
+        bpy.ops.ed.undo_push(message=AUTO_FLIP_LABEL)
+    except Exception as error:
+        print('Avatar Suite: auto flip stopped:', error)
+    finally:
+        _auto['busy'] = False
+        # Our own frame changes may have restored the source pose; keep its signature current.
+        _remember(context)
+    return None
+
+
+@bpy.app.handlers.persistent
+def _auto_depsgraph(scene, depsgraph):
+    if _auto['busy'] or _auto['pending'] or not getattr(scene, 'rbx_auto_flip_poses', False):
+        return
+    if any(isinstance(update.id, bpy.types.Action) for update in depsgraph.updates):
+        _auto['pending'] = True
+        bpy.app.timers.register(_run_auto_flip, first_interval=AUTO_DELAY)
+
+
+@bpy.app.handlers.persistent
+def _auto_frame(scene, depsgraph=None):
+    if not _auto['busy'] and getattr(scene, 'rbx_auto_flip_poses', False):
+        _remember(bpy.context)
+
+
+def _auto_toggled(scene, context):
+    _auto['seen'].clear()
+    if scene.rbx_auto_flip_poses:
+        _remember(context)
+
+
+AUTO_HANDLERS = ((bpy.app.handlers.depsgraph_update_post, _auto_depsgraph),
+                 (bpy.app.handlers.frame_change_post, _auto_frame))
 
 
 def register():
     for cls in CLASSES:
         bpy.utils.register_class(cls)
     bpy.types.Scene.rbx_mirror_pose_settings = bpy.props.PointerProperty(type=RBXSUITE_PG_mirror_settings)
+    bpy.types.Scene.rbx_auto_flip_poses = bpy.props.BoolProperty(
+        name=AUTO_FLIP_LABEL, default=False, update=_auto_toggled,
+        description='While on, keyed changes to a sided facial pose at the playhead are flipped '
+                    'into its existing pose on the other side')
+    for handlers, func in AUTO_HANDLERS:
+        handlers.append(func)
     install_pose_menu()
 
 
 def unregister():
     uninstall_pose_menu()
+    for handlers, func in AUTO_HANDLERS:
+        if func in handlers:
+            handlers.remove(func)
+    if bpy.app.timers.is_registered(_run_auto_flip):
+        bpy.app.timers.unregister(_run_auto_flip)
+    _auto.update(busy=False, pending=False, seen={})
+    del bpy.types.Scene.rbx_auto_flip_poses
     del bpy.types.Scene.rbx_mirror_pose_settings
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)

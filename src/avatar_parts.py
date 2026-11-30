@@ -753,6 +753,10 @@ def export_bundle(context, obj, filepath, options, active_uv=False):
                 owned.append(clone.data)
                 if clone.type == 'ARMATURE' and scene.rbx_export_current_body_pose:
                     clone.data.pose_position = 'POSE'
+            if clone.type == 'ARMATURE':
+                from .facs_keys import prepare_export_action
+                from .suite_ui import export_facs
+                prepare_export_action(clone, export_facs(obj, scene), owned)
             clone['_rbx_temporary_export'] = True
             clone['rbx_export_name'] = original.get('rbx_attachment_name') or original.get('rbx_cage_name') or original.name
             clone.hide_viewport = False
