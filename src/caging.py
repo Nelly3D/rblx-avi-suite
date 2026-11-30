@@ -922,6 +922,48 @@ def _face_bone(rig, include, side=None):
     return rig.matrix_world@best[1].head if best else None
 
 
+# Template hand cage points at the finger tips, found on the Roblox template
+# hand cage (fixed topology): thumb tip, index tip, middle tip, pinky tip.
+HAND_TIPS = {
+    'LeftHand': {'Thumb': (25, 24), 'Index': (18, 17), 'Middle': (35,), 'Pinky': (16, 15)},
+    'RightHand': {'Thumb': (35, 34), 'Index': (14, 15), 'Middle': (13,), 'Pinky': (28, 27)},
+}
+# Template points in the webbing between thumb and index finger.
+HAND_WEB = {'LeftHand': (2, 21), 'RightHand': (17, 40)}
+
+
+def _finger_bones(rig, part, finger):
+    side = part[:-4]
+    names = [b.name for b in rig.pose.bones if b.name.startswith(side) and finger in b.name and 'Hand' in b.name]
+    return [rig.pose.bones[n] for n in sorted(names)]
+
+
+def auto_hand_anchors(rig, part, tree, clearance):
+    """Put the template's finger-tip points on the tips of the rig's thumb and fingers."""
+    anchors = {}
+    for finger, ids in HAND_TIPS[part].items():
+        bones = _finger_bones(rig, part, finger)
+        if not bones:
+            continue
+        last = bones[-1]
+        head = rig.matrix_world @ last.head
+        tail = rig.matrix_world @ last.tail
+        direction = (tail-head).normalized()
+        hit = tree.ray_cast(head, direction)[0]
+        tip = (hit if hit is not None else tail) + direction*clearance
+        for i in ids:
+            anchors[i] = tip
+    thumb, index = _finger_bones(rig, part, 'Thumb'), _finger_bones(rig, part, 'Index')
+    if len(thumb) >= 2 and index:
+        # Pull the webbing down between the thumb and the index finger.
+        web = rig.matrix_world @ ((thumb[1].head+index[0].head)*.5)
+        hit, normal, _, _ = tree.find_nearest(web)
+        if hit is not None:
+            for i in HAND_WEB[part]:
+                anchors[i] = hit+normal*clearance
+    return anchors
+
+
 def auto_face_anchors(rig, tree, triangles, coords):
     """Line the template's eye and mouth loops up with the rig's eye and lip bones."""
     eyes={side:_face_bone(rig,('eye',),side) for side in ('L','R')}
@@ -988,6 +1030,8 @@ def build_preview(context, whole=False, transient=False):
                         limit=max((point-centroid).length for point in initial)*.25
                         if movement.length>limit:movement.length=limit
                     anchors[i]=initial[i]+movement
+            if rig and part in ('LeftHand','RightHand') and not guides:
+                anchors.update(auto_hand_anchors(rig,part,tree,clearance))
             if scene.get('_rbx_cage_legacy_fit'):
                 projected,contacts=fit_surface(initial,source['faces'],tree,clearance,anchors,body.matrix_world.determinant()<0)
             else:
