@@ -691,9 +691,42 @@ def shrink_wire(context, wire, parts):
     wire['_rbx_cage_outside'] = outside
 
 
+def mirror_pairs(mapping):
+    """Pair each welded cage point with its left/right twin on the template."""
+    from mathutils.kdtree import KDTree
+    source = templates()['cages']
+    position = {}
+    for part, indices in mapping.items():
+        for k, index in enumerate(indices):
+            position.setdefault(index, Vector(source[part+'_OuterCage']['vertices'][k]))
+    keys = sorted(position)
+    tree = KDTree(len(keys))
+    for n, index in enumerate(keys):
+        tree.insert(position[index], n)
+    tree.balance()
+    pairs = {}
+    for index in keys:
+        p = position[index]
+        found, n, distance = tree.find(Vector((-p.x, p.y, p.z)))
+        if found is not None and distance < 1e-4:
+            pairs[index] = keys[n]
+    return pairs
+
+
+def symmetric_coords(coords, mapping):
+    """Average each point with its mirrored twin so the cage is exactly symmetrical."""
+    pairs = mirror_pairs(mapping)
+    result = [Vector(c) for c in coords]
+    for i, j in pairs.items():
+        a, b = Vector(coords[i]), Vector(coords[j])
+        result[i] = Vector(((a.x-b.x)*.5, (a.y+b.y)*.5, (a.z+b.z)*.5))
+    return result
+
+
 def join_preview(context, parts):
     scene = context.scene
     coords, faces, groups, mapping = shared_wire_data(parts)
+    coords = symmetric_coords(coords, mapping)
     mesh = bpy.data.meshes.new('Avatar Cage')
     mesh.from_pydata(coords, [], faces)
     obj = bpy.data.objects.new('Avatar Cage', mesh)
@@ -733,6 +766,10 @@ def join_preview(context, parts):
     obj.data.update()
     # Resolve clearance last so joint snapping cannot push faces back into the body.
     repair_wire_clearance(context,obj,parts)
+    # Clearance repair works per point; restore exact left/right symmetry afterwards.
+    for vertex, point in zip(obj.data.vertices, symmetric_coords([v.co.copy() for v in obj.data.vertices], mapping)):
+        vertex.co = point
+    obj.data.update()
     for part in parts:
         part.hide_set(True)
     return obj
@@ -951,6 +988,7 @@ def _face_bone(rig, include, side=None):
     """Find a facial bone by name parts, e.g. ('eye',) on the left side."""
     import re
     best=None
+    matches=[]
     for bone in rig.pose.bones:
         name=bone.name.casefold()
         if not all(word in name for word in include) or any(word in name for word in ('brow','lid','lash','track','target','ctrl','mch')):
@@ -963,7 +1001,13 @@ def _face_bone(rig, include, side=None):
         score=(not bone.bone.use_deform, len(name))
         if best is None or score<best[0]:
             best=(score,bone)
-    return rig.matrix_world@best[1].head if best else None
+            matches=[bone]
+        elif score==best[0]:
+            matches.append(bone)
+    if not best:
+        return None
+    # Without a side, average equally good matches (e.g. UpperLip.L/.C/.R) so the point stays centred.
+    return rig.matrix_world@(sum((b.head for b in matches),Vector())/len(matches)) if not side else rig.matrix_world@best[1].head
 
 
 # Template hand cage points at the finger tips, found on the Roblox template
@@ -1005,6 +1049,130 @@ def auto_hand_anchors(rig, part, tree, clearance):
         if hit is not None:
             for i in HAND_WEB[part]:
                 anchors[i] = hit+normal*clearance
+    return anchors
+
+
+def _rim(center, front, template_loop, coords, normals, candidates, radius, clearance, half_width=None):
+    """Match a template loop to the visible rim of an opening (eyelids, lips).
+
+    For each template point, look in the same direction from the opening's
+    centre and take the closest body point that still faces forward: that is
+    the edge of the eyelid or lip as seen from the front."""
+    up = Vector((0, 0, 1))
+    side = up.cross(front).normalized()
+    up = front.cross(side).normalized()
+    def planar(v):
+        return Vector((v.dot(side), v.dot(up)))
+    tcenter = sum(template_loop, Vector())/len(template_loop)
+    usable = []
+    for i in candidates:
+        if normals[i].dot(front) < .3:
+            continue
+        offset = planar(coords[i]-center)
+        if 1e-6 < offset.length < radius:
+            usable.append((i, offset))
+    if len(usable) < len(template_loop):
+        return None
+    if half_width:
+        # Second pass: match by position across the opening, upper or lower lid/lip.
+        offsets = [planar(p-tcenter) for p in template_loop]
+        template_half = max(abs(o.x) for o in offsets) or 1.
+        template_height = max(abs(o.y) for o in offsets) or 1.
+        result = []
+        for o in offsets:
+            u = o.x/template_half*half_width
+            corner = abs(o.y) < template_height*.25
+            best = None
+            for i, offset in usable:
+                if not corner and offset.y*o.y <= 0:
+                    continue
+                # Prefer points at the same place across the opening, then the closest to its middle line.
+                score = abs(offset.y)+abs(offset.x-u)*3.
+                if best is None or score < best[0]:
+                    best = (score, i)
+            if best is None:
+                return None
+            result.append(coords[best[1]]+normals[best[1]]*clearance)
+        return result
+    result = []
+    for point in template_loop:
+        direction = planar(point-tcenter)
+        if direction.length < 1e-9:
+            return None
+        direction.normalize()
+        best = None
+        for i, offset in usable:
+            if offset.normalized().dot(direction) > .9:
+                if best is None or offset.length < best[0]:
+                    best = (offset.length, i)
+        if best is None:
+            return None
+        i = best[1]
+        result.append(coords[i]+normals[i]*clearance)
+    return result
+
+
+def auto_face_rims(rig, triangles, coords, mesh, body, initial, clearance, whole=()):
+    """Snap the template's eye and mouth loops onto the model's eye and lip openings."""
+    eyes = {side: _face_bone(rig, ('eye',), side) for side in ('L', 'R')}
+    upper, lower = _face_bone(rig, ('upper', 'lip')), _face_bone(rig, ('lower', 'lip'))
+    corners = [_face_bone(rig, ('corner',), side) for side in ('L', 'R')]
+    if not all(eyes.values()):
+        return {}
+    ids = {i for t in triangles for i in t}
+    center = sum((coords[i] for i in ids), Vector())/len(ids)
+    front = (eyes['L']+eyes['R'])*.5-center
+    front.z = 0
+    if front.length_squared < 1e-12:
+        return {}
+    front.normalize()
+    rotation = body.matrix_world.to_3x3().inverted_safe().transposed()
+    normals = {i: (rotation@mesh.vertices[i].normal).normalized() for i in ids}
+    if body.matrix_world.determinant() < 0:
+        normals = {i: -n for i, n in normals.items()}
+    spacing = (eyes['L']-eyes['R']).length
+    # Eye bones often sit behind the eye; a detached eyeball or eye shell
+    # near the bone marks the real opening.
+    shell = set(triangles)
+    links = {}
+    for t in whole:
+        if t not in shell:
+            for v in t:
+                links.setdefault(v, set()).update(t)
+    pieces, seen = [], set()
+    for start in links:
+        if start in seen:
+            continue
+        stack, piece = [start], set()
+        while stack:
+            v = stack.pop()
+            if v in seen:
+                continue
+            seen.add(v)
+            piece.add(v)
+            stack.extend(links[v]-seen)
+        middle = sum((coords[v] for v in piece), Vector())/len(piece)
+        pieces.append((middle, sum((coords[v]-middle).length for v in piece)/len(piece)))
+    widths = {'L': spacing*.3, 'R': spacing*.3}
+    for side in ('L', 'R'):
+        sign = 1 if eyes[side].x >= (eyes['L'].x+eyes['R'].x)*.5 else -1
+        nearby = [(c, r) for c, r in pieces if (c-eyes[side]).length < spacing and (c.x-(eyes['L'].x+eyes['R'].x)*.5)*sign > 0]
+        if nearby:
+            eyes[side], widths[side] = min(nearby, key=lambda item: (item[0]-eyes[side]).length)
+    openings = [('EYE_L', eyes['L'], spacing*.45, widths['L']), ('EYE_R', eyes['R'], spacing*.45, widths['R'])]
+    if upper and lower:
+        width = (corners[0]-corners[1]).length if all(corners) else spacing
+        openings.append(('MOUTH', (upper+lower)*.5, width*.75, width*.5))
+    anchors = {}
+    for key, guess, radius, half in openings:
+        loop = HEAD_GUIDES[key][1]
+        template_loop = [initial[i] for i in loop]
+        rim = None
+        middle = guess
+        rim = (_rim(middle, front, template_loop, coords, normals, ids, radius, clearance, half)
+               or _rim(middle, front, template_loop, coords, normals, ids, radius, clearance))
+        if rim:
+            anchors.update(zip(loop, rim))
     return anchors
 
 
@@ -1056,6 +1224,7 @@ def build_preview(context, whole=False, transient=False):
         for part in selected:
             region=a.PARTS.index(part)+1;triangles=[tuple(t.vertices) for t in mesh.loop_triangles if split_part or attr.data[t.polygon_index].value==region]
             if not triangles:raise ValueError('No body faces assigned to '+part)
+            whole_part=triangles
             if part=='Head':triangles=outer_head_triangles(triangles,coords)
             tree=BVHTree.FromPolygons(coords,triangles,all_triangles=True)
             indices={i for t in triangles for i in t};bone=('HeadBase' if 'HeadBase' in rig.data.bones else 'Head') if rig and part=='Head' else part
@@ -1065,7 +1234,7 @@ def build_preview(context, whole=False, transient=False):
             initial=oriented_fit(part,source_points,target_points,basis)
             guides=[g for g in body_guides(scene,body) if g.part==part and all(i<len(initial) for i in guide_indices(g))]
             anchors={}
-            automatic=auto_face_anchors(rig,tree,triangles,coords) if part=='Head' and not guides and rig else []
+            automatic=[]
             for ids,target in [(guide_indices(g),body.matrix_world@Vector(g.target)) for g in guides]+automatic+viewport_anchors.get(part,[]):
                 centroid=sum((initial[i] for i in ids),Vector())/len(ids)
                 for i in ids:
@@ -1074,6 +1243,8 @@ def build_preview(context, whole=False, transient=False):
                         limit=max((point-centroid).length for point in initial)*.25
                         if movement.length>limit:movement.length=limit
                     anchors[i]=initial[i]+movement
+            if rig and part=='Head' and not guides:
+                anchors.update(auto_face_rims(rig,triangles,coords,mesh,body,initial,clearance,whole_part))
             if rig and part in ('LeftHand','RightHand') and not guides:
                 anchors.update(auto_hand_anchors(rig,part,tree,clearance))
             if scene.get('_rbx_cage_legacy_fit'):
