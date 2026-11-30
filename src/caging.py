@@ -522,10 +522,14 @@ def repair_wire_clearance(context, wire, parts):
         neighbors[i].add(j)
         neighbors[j].add(i)
     scales = [sorted((initial[i]-initial[j]).length for j in linked) for i,linked in enumerate(neighbors)]
+    from .cage_helpers import helper_anchors
+    locked = {mapping[part][i] for part, pins in helper_anchors(context.scene, body).items() if part in mapping for i in pins}
     head = set(mapping.get('Head', ()))
     limits = [min(height*(.04 if i in head else .025),
                   max(margin*2,row[len(row)//2]*(.95 if i in head else .6))) if row else margin
               for i,row in enumerate(scales)]
+    for i in locked:
+        limits[i] = -1.  # helpers decide these points
 
     def measure(points, collect=False):
         shifts = [Vector() for _ in points] if collect else None
@@ -723,6 +727,24 @@ def symmetric_coords(coords, mapping):
     return result
 
 
+def pin_helpers(context, wire, mapping):
+    """Put helper-pinned points exactly on their helpers in the displayed pose."""
+    from .cage_helpers import helper_anchors
+    targets = {}
+    for part, pins in helper_anchors(context.scene, cage_body(context.scene)).items():
+        if part in mapping:
+            for i, point in pins.items():
+                targets.setdefault(mapping[part][i], []).append(point)
+    rig = wire.parent
+    for index, points in targets.items():
+        vertex = wire.data.vertices[index]
+        matrix = wire.matrix_world.copy()
+        if rig and rig.data.pose_position!='REST' and vertex.groups:
+            matrix = matrix @ skin_matrix({wire.vertex_groups[g.group].name:g.weight for g in vertex.groups}, rig)
+        vertex.co = matrix.inverted_safe() @ (sum(points, Vector())/len(points))
+    wire.data.update()
+
+
 def join_preview(context, parts):
     scene = context.scene
     coords, faces, groups, mapping = shared_wire_data(parts)
@@ -749,7 +771,9 @@ def join_preview(context, parts):
     from .cage_contours import posed_matrix
     trees,margin = body_surfaces(context,obj)
     sources = templates()['cages']
-    for first,second in CONTOUR_JOINTS:
+    from .cage_helpers import helpers as _helpers
+    pinned_rings = bool(_helpers(scene, cage_body(scene)))
+    for first,second in ([] if pinned_rings else CONTOUR_JOINTS):
         if first not in mapping or second not in mapping:
             continue
         for index,_ in joint_contour(first,second,sources):
@@ -770,6 +794,7 @@ def join_preview(context, parts):
     for vertex, point in zip(obj.data.vertices, symmetric_coords([v.co.copy() for v in obj.data.vertices], mapping)):
         vertex.co = point
     obj.data.update()
+    pin_helpers(context, obj, mapping)
     for part in parts:
         part.hide_set(True)
     return obj
@@ -1204,7 +1229,7 @@ def auto_face_anchors(rig, tree, triangles, coords):
     return anchors
 
 
-def build_preview(context, whole=False, transient=False):
+def build_preview(context, whole=False, transient=False, use_helpers=True):
     scene=context.scene;body=cage_body(scene);rig=scene.rbc_armature
     if not body:raise ValueError('Choose the body mesh in Caging')
     if body.mode=='EDIT':body.update_from_editmode()
@@ -1220,6 +1245,8 @@ def build_preview(context, whole=False, transient=False):
         mesh.calc_loop_triangles();coords=[body.matrix_world@v.co for v in mesh.vertices]
         selected=[split_part] if split_part else list(a.PARTS) if whole or scene.rbx_cage_part=='ALL' else [scene.rbx_cage_part]
         viewport_anchors=edited_anchors(scene,body)
+        from .cage_helpers import helper_anchors
+        helper_targets={} if use_helpers is False else helper_anchors(scene,body)
         template=templates();basis=body_basis(body,mesh,coords,attr);height=max(p.z for p in coords)-min(p.z for p in coords);clearance=height*scene.rbx_cage_clearance
         for part in selected:
             region=a.PARTS.index(part)+1;triangles=[tuple(t.vertices) for t in mesh.loop_triangles if split_part or attr.data[t.polygon_index].value==region]
@@ -1243,9 +1270,13 @@ def build_preview(context, whole=False, transient=False):
                         limit=max((point-centroid).length for point in initial)*.25
                         if movement.length>limit:movement.length=limit
                     anchors[i]=initial[i]+movement
-            if rig and part=='Head' and not guides:
+            pinned=helper_targets.get(part)
+            if pinned is not None:
+                # Helpers decide this part: pin their template points, skip automatic placement.
+                anchors.update(pinned)
+            elif rig and part=='Head' and not guides:
                 anchors.update(auto_face_rims(rig,triangles,coords,mesh,body,initial,clearance,whole_part))
-            if rig and part in ('LeftHand','RightHand') and not guides:
+            if pinned is None and rig and part in ('LeftHand','RightHand') and not guides:
                 anchors.update(auto_hand_anchors(rig,part,tree,clearance))
             if scene.get('_rbx_cage_legacy_fit'):
                 projected,contacts=fit_surface(initial,source['faces'],tree,clearance,anchors,body.matrix_world.determinant()<0)
@@ -1255,7 +1286,7 @@ def build_preview(context, whole=False, transient=False):
                 normal_matrix=body.matrix_world.to_3x3().inverted_safe().transposed()
                 normals=[(normal_matrix@mesh.vertices[i].normal).normalized() for i in ids]
                 if body.matrix_world.determinant()<0:normals=[-n for n in normals]
-                projected=conform_fit(initial,source['faces'],[coords[i] for i in ids],normals,clearance,anchors,surface=tree,flip=body.matrix_world.determinant()<0)
+                projected=conform_fit(initial,source['faces'],[coords[i] for i in ids],normals,clearance,anchors,surface=tree,flip=body.matrix_world.determinant()<0,hug=scene.rbx_cage_hug if helper_targets else 1.,anchor_weight=1e4 if pinned is not None else 20.)
                 contacts=0
             vertices=[];groups=[]
             for point in projected:
@@ -1687,6 +1718,54 @@ class RBXSUITE_OT_cage_restore(bpy.types.Operator):
         if wire:delete_mesh_object(wire)
         s.rbx_cage_backups.clear();return {'FINISHED'}
 
+class RBXSUITE_OT_cage_add_helpers(bpy.types.Operator):
+    bl_idname='rbx_suite.cage_add_helpers'
+    bl_label='Add Helpers'
+    bl_description='Place cage helpers on the body: joint rings, eye and mouth outlines, nose and hand points. Move, rotate or scale them, then Fit Cage'
+    bl_options={'REGISTER','UNDO'}
+    def execute(self,context):
+        from .cage_helpers import create_helpers
+        body=cage_body(context.scene)
+        if not body:
+            self.report({'ERROR'},'Choose the body mesh first');return {'CANCELLED'}
+        if context.object and context.object.mode!='OBJECT':bpy.ops.object.mode_set(mode='OBJECT')
+        parts=[]
+        try:
+            parts=build_preview(context,whole=True,transient=True,use_helpers=False)
+            context.view_layer.update()
+            graph=context.evaluated_depsgraph_get()
+            fitted={}
+            for obj in parts:
+                evaluated=obj.evaluated_get(graph)
+                fitted[obj['rbx_cage_part']]=[evaluated.matrix_world@v.co for v in evaluated.data.vertices]
+            from mathutils.bvhtree import BVHTree
+            evaluated=body.evaluated_get(graph);mesh=evaluated.to_mesh()
+            try:
+                surface=BVHTree.FromPolygons([body.matrix_world@v.co for v in mesh.vertices],[tuple(f.vertices) for f in mesh.polygons])
+            finally:
+                evaluated.to_mesh_clear()
+            points=[p for values in fitted.values() for p in values]
+            height=max(p.z for p in points)-min(p.z for p in points)
+            if body.matrix_world.determinant()<0:surface=None  # mirrored body: normals point inward
+            made=create_helpers(context,body,fitted,surface,height*context.scene.rbx_cage_clearance)
+        except Exception as exc:
+            self.report({'ERROR'},str(exc));return {'CANCELLED'}
+        finally:
+            for obj in parts:delete_mesh_object(obj)
+        self.report({'INFO'},f'Placed {len(made)} helpers')
+        return {'FINISHED'}
+
+
+class RBXSUITE_OT_cage_remove_helpers(bpy.types.Operator):
+    bl_idname='rbx_suite.cage_remove_helpers'
+    bl_label='Remove Helpers'
+    bl_description='Delete this body\'s cage helpers. Fit Cage then places the cage automatically'
+    bl_options={'REGISTER','UNDO'}
+    def execute(self,context):
+        from .cage_helpers import remove_helpers
+        remove_helpers(context.scene,cage_body(context.scene));return {'FINISHED'}
+
+
 class RBXSUITE_PT_caging(bpy.types.Panel):
     bl_label='Caging';bl_idname='RBXSUITE_PT_caging';bl_space_type='VIEW_3D';bl_region_type='UI';bl_category='Roblox';bl_order=3;bl_options={'DEFAULT_CLOSED'}
     def draw_header(self,context):self.layout.label(text='',icon='MOD_MESHDEFORM')
@@ -1697,12 +1776,22 @@ class RBXSUITE_PT_caging(bpy.types.Panel):
         row.prop(scene,'rbx_cage_body',text='Body')
         row.operator('rbx_suite.cage_body',text='',icon='EYEDROPPER')
         body=cage_body(scene)
-        row=layout.row(align=True)
-        row.enabled=bool(body)
+        from .cage_helpers import helpers
+        placed=helpers(scene,body) if body else []
         wire = fitted_wire(scene)
         editing = wire is not None and context.edit_object == wire
-        row.operator('rbx_suite.edit_cage_edges',text='Finish Guides' if editing else 'Edit Cage Guides',icon='EDITMODE_HLT')
+        col=layout.column(align=True)
+        col.enabled=bool(body)
+        row=col.row(align=True)
+        row.operator('rbx_suite.cage_add_helpers',text='Reset Helpers' if placed else 'Add Helpers',icon='EMPTY_AXIS')
+        if placed:row.operator('rbx_suite.cage_remove_helpers',text='',icon='X')
+        row.prop(scene,'rbx_cage_helper_mirror',text='',icon='MOD_MIRROR')
+        if placed:col.prop(scene,'rbx_cage_hug',slider=True)
+        col.prop(scene,'rbx_cage_clearance',text='Offset',slider=True)
+        row=layout.row(align=True)
+        row.enabled=bool(body)
         if not wire:row.operator('rbx_suite.cage_fit',icon='MOD_SHRINKWRAP')
+        else:row.operator('rbx_suite.edit_cage_edges',text='Finish Editing' if editing else 'Edit Cage',icon='EDITMODE_HLT')
         if editing:
             row=layout.row(align=True)
             row.operator('rbx_suite.cage_stroke',text='Redraw Joint',icon='GREASEPENCIL')
@@ -1770,10 +1859,11 @@ def draw_guides():
 
 from .cage_contours import RBXSUITE_OT_cage_stroke
 
-CLASSES=(RBXSUITE_OT_edit_cage_edges,RBXSUITE_OT_cage_sculpt,RBXSUITE_OT_cage_displace,RBXSUITE_OT_cage_stroke,RBXSUITE_PG_cage_guide,RBXSUITE_PG_cage_backup,RBXSUITE_UL_cage_guides,RBXSUITE_OT_cage_guide,RBXSUITE_OT_cage_body,RBXSUITE_OT_cage_place,RBXSUITE_OT_cage_fit,RBXSUITE_OT_cage_discard,RBXSUITE_OT_cage_apply,RBXSUITE_OT_cage_restore,RBXSUITE_PT_caging)
+CLASSES=(RBXSUITE_OT_cage_add_helpers,RBXSUITE_OT_cage_remove_helpers,RBXSUITE_OT_edit_cage_edges,RBXSUITE_OT_cage_sculpt,RBXSUITE_OT_cage_displace,RBXSUITE_OT_cage_stroke,RBXSUITE_PG_cage_guide,RBXSUITE_PG_cage_backup,RBXSUITE_UL_cage_guides,RBXSUITE_OT_cage_guide,RBXSUITE_OT_cage_body,RBXSUITE_OT_cage_place,RBXSUITE_OT_cage_fit,RBXSUITE_OT_cage_discard,RBXSUITE_OT_cage_apply,RBXSUITE_OT_cage_restore,RBXSUITE_PT_caging)
 def register():
-    from . import cage_drag
+    from . import cage_drag, cage_helpers
     cage_drag.register()
+    cage_helpers.register()
     global _handle
     for cls in CLASSES:bpy.utils.register_class(cls)
     bpy.types.Scene.rbx_cage_guides=CollectionProperty(type=RBXSUITE_PG_cage_guide);bpy.types.Scene.rbx_cage_guide_index=IntProperty(default=0,min=0)
@@ -1784,15 +1874,18 @@ def register():
     bpy.types.Scene.rbx_cage_part=EnumProperty(items=[('ALL','All Parts','')]+[(n,n,'') for n in a.PARTS],default='ALL')
     if not bpy.app.background:
         _handle=bpy.types.SpaceView3D.draw_handler_add(draw_guides,(),'WINDOW','POST_PIXEL')
+    bpy.types.Scene.rbx_cage_helper_mirror=BoolProperty(name='Mirror Helpers',description='Moving a left or right helper moves its partner on the other side',default=True)
+    bpy.types.Scene.rbx_cage_hug=FloatProperty(name='Hug Surface',description='How closely the cage follows the body between helpers. 0 keeps the template shape, 1 hugs the body',default=.2,min=0,max=1)
     bpy.types.Scene.rbx_cage_clearance=FloatProperty(name='Clearance',description='Surface offset as a fraction of body height',default=.002,min=0,max=.02,precision=4)
 def unregister():
-    from . import cage_drag
+    from . import cage_drag, cage_helpers
     cage_drag.unregister()
+    cage_helpers.unregister()
     global _handle
     if _handle is not None:bpy.types.SpaceView3D.draw_handler_remove(_handle,'WINDOW');_handle=None
     if hasattr(bpy.data,'scenes'):
         for scene in bpy.data.scenes:discard(scene)
-    for name in ('rbx_cage_body','rbx_cage_guides','rbx_cage_guide_index','rbx_cage_backups','rbx_cage_part','rbx_cage_clearance','rbx_cage_landmark','rbx_cage_guide_mirror'):
+    for name in ('rbx_cage_body','rbx_cage_guides','rbx_cage_guide_index','rbx_cage_backups','rbx_cage_part','rbx_cage_clearance','rbx_cage_landmark','rbx_cage_guide_mirror','rbx_cage_helper_mirror','rbx_cage_hug'):
         if hasattr(bpy.types.Scene,name):delattr(bpy.types.Scene,name)
     for cls in reversed(CLASSES):
         if getattr(cls,'is_registered',False):bpy.utils.unregister_class(cls)

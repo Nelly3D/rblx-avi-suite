@@ -154,7 +154,7 @@ def radial_fit(points, faces, tree, body_points, clearance, axis=True, anchors=(
     return result
 
 
-def conform_fit(points, faces, body_coords, body_normals, clearance, anchors=None, iterations=12, surface=None, flip=False):
+def conform_fit(points, faces, body_coords, body_normals, clearance, anchors=None, iterations=12, surface=None, flip=False, hug=1., anchor_weight=20.):
     """Non-rigid registration of a template cage onto a body part.
 
     Each round pulls cage points toward the body surface (cage -> body) and
@@ -208,7 +208,7 @@ def conform_fit(points, faces, body_coords, body_normals, clearance, anchors=Non
                     if flip:
                         normal = -normal
                     # Facing-away hits (the far side of a thin part) count less.
-                    w = 1. if normal.dot(cnormals[i]) > .2 else .3
+                    w = (1. if normal.dot(cnormals[i]) > .2 else .3)*hug
                     target[i] += np.array(tuple(hit+normal*clearance))*w
                     weight[i] += w
                 continue
@@ -227,13 +227,17 @@ def conform_fit(points, faces, body_coords, body_normals, clearance, anchors=Non
             if excess > 0 and (i not in pulls or excess > pulls[i][0]):
                 pulls[i] = (excess, offset[k])
         for i, (_, point) in pulls.items():
-            target[i] += np.array(tuple(point))*2.
-            weight[i] += 2.
+            target[i] += np.array(tuple(point))*2.*hug
+            weight[i] += 2.*hug
         for i, point in anchors.items():
-            target[i] += np.array(tuple(point))*20.
-            weight[i] += 20.
+            target[i] += np.array(tuple(point))*anchor_weight
+            weight[i] += anchor_weight
         W = np.diag(weight)
         A = W+stiffness*LtL
         B = target+stiffness*(L.T@delta)
         X = np.linalg.solve(A+np.eye(count)*1e-9, B)
-    return [Vector(X[i]) for i in range(count)]
+    result = [Vector(X[i]) for i in range(count)]
+    if anchor_weight >= 1e3:
+        for i, point in anchors.items():
+            result[i] = Vector(point)
+    return result
