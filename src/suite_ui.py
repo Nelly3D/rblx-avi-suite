@@ -258,6 +258,10 @@ class RBXSUITE_PT_main(bpy.types.Panel):
         uv.prop(s,'rbx_export_udim',text='UDIM Workflow')
         if prepared:options.label(text='UVs and caps are already applied',icon='INFO')
         options.prop(s,'rbx_export_current_body_pose',text='Use Current Pose')
+        if s.rbx_avatar_source:
+            from . import tri_budget
+            values=_counts.get(s.rbx_avatar_source.as_pointer()) or __import__(__package__+'.avatar_parts',fromlist=['counts']).counts(s.rbx_avatar_source)
+            tri_budget.draw(l,context,s.rbx_avatar_source,values)
         prepare=l.row();prepare.enabled=bool(s.rbx_avatar_source and s.rbc_armature)
         prepare.operator('rbx_suite.prepare_export',text='Separate Body Parts',icon='MESH_DATA')
         l.separator()
