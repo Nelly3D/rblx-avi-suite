@@ -31,7 +31,7 @@ def _face_normal(points, face):
     return normal.normalized()
 
 
-def inflate_fit(points, faces, body_coords, body_parts, face_parts, clearance, rounds=8):
+def inflate_fit(points, faces, body_coords, body_parts, face_parts, clearance, rounds=12):
     """Push the cage outward only, as a smooth offset field, until it encloses
     each part's body points. Smoothing the offsets (rather than the positions)
     keeps the template shape and avoids spikes."""
@@ -90,8 +90,8 @@ def inflate_fit(points, faces, body_coords, body_parts, face_parts, clearance, r
             candidate = values[i]+normals[i]*need[i]
             offset = candidate-points[i]
             # Never drift far from the fitted template shape.
-            if offset.length > edge_scale[i]*.8:
-                offset.length = edge_scale[i]*.8
+            if offset.length > edge_scale[i]*2.5:
+                offset.length = edge_scale[i]*2.5
             updated.append(points[i]+offset)
         values = updated
     return values, outside

@@ -902,6 +902,53 @@ def part_basis(basis, points):
     return Matrix((x,axis.cross(x),axis)).transposed()
 
 
+def _face_bone(rig, include, side=None):
+    """Find a facial bone by name parts, e.g. ('eye',) on the left side."""
+    import re
+    best=None
+    for bone in rig.pose.bones:
+        name=bone.name.casefold()
+        if not all(word in name for word in include) or any(word in name for word in ('brow','lid','lash','track','target','ctrl','mch')):
+            continue
+        if side:
+            left=bool(re.search(r'(^|[^a-z])l([^a-z]|$)|left',name))
+            right=bool(re.search(r'(^|[^a-z])r([^a-z]|$)|right',name))
+            if (side=='L' and (not left or right)) or (side=='R' and (not right or left)):
+                continue
+        score=(not bone.bone.use_deform, len(name))
+        if best is None or score<best[0]:
+            best=(score,bone)
+    return rig.matrix_world@best[1].head if best else None
+
+
+def auto_face_anchors(rig, tree, triangles, coords):
+    """Line the template's eye and mouth loops up with the rig's eye and lip bones."""
+    eyes={side:_face_bone(rig,('eye',),side) for side in ('L','R')}
+    upper=_face_bone(rig,('upper','lip'))
+    lower=_face_bone(rig,('lower','lip'))
+    if not all(eyes.values()):
+        return []
+    ids={i for t in triangles for i in t}
+    center=sum((coords[i] for i in ids),Vector())/len(ids)
+    front=(eyes['L']+eyes['R'])*.5-center
+    front.z=0
+    if front.length_squared<1e-12:
+        return []
+    front.normalize()
+    def surface(point):
+        hit=tree.ray_cast(point,front)[0]
+        return hit if hit is not None else tree.find_nearest(point)[0]
+    anchors=[]
+    for key,point in (('EYE_L',eyes['L']),('EYE_R',eyes['R']),('UPPER_LIP',upper),('LOWER_LIP',lower)):
+        if point is None:
+            continue
+        target=surface(point)
+        if target is not None:
+            loop=(HEAD_GUIDES|FACE_GUIDES)[key][1]
+            anchors.append((list(loop),target))
+    return anchors
+
+
 def build_preview(context, whole=False, transient=False):
     scene=context.scene;body=cage_body(scene);rig=scene.rbc_armature
     if not body:raise ValueError('Choose the body mesh in Caging')
@@ -931,7 +978,8 @@ def build_preview(context, whole=False, transient=False):
             initial=oriented_fit(part,source_points,target_points,basis)
             guides=[g for g in body_guides(scene,body) if g.part==part and all(i<len(initial) for i in guide_indices(g))]
             anchors={}
-            for ids,target in [(guide_indices(g),body.matrix_world@Vector(g.target)) for g in guides]+viewport_anchors.get(part,[]):
+            automatic=auto_face_anchors(rig,tree,triangles,coords) if part=='Head' and not guides and rig else []
+            for ids,target in [(guide_indices(g),body.matrix_world@Vector(g.target)) for g in guides]+automatic+viewport_anchors.get(part,[]):
                 centroid=sum((initial[i] for i in ids),Vector())/len(ids)
                 for i in ids:
                     movement=target-centroid
