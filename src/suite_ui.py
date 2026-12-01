@@ -265,6 +265,8 @@ class RBXSUITE_PT_main(bpy.types.Panel):
         prepare=l.row();prepare.enabled=bool(s.rbx_avatar_source and s.rbc_armature)
         prepare.operator('rbx_suite.prepare_export',text='Separate Body Parts',icon='MESH_DATA')
         l.separator()
+        from . import studio_lighting
+        studio_lighting.draw(l,context)
         export=l.row();export.scale_y=1.3
         export.enabled=bool(s.rbx_avatar_source and s.rbc_armature)
         export.operator('rbx_avatar.export',text='Export FBX',icon='EXPORT')
@@ -480,12 +482,16 @@ def register():
     bpy.types.Scene.rbx_face_root_override=bpy.props.StringProperty(name='Face Root Joint',description='Optional reference bone from the Export rig; leave empty for automatic detection')
     from . import pose_mirror
     pose_mirror.register()
+    from . import studio_lighting
+    studio_lighting.register()
     register_marker_menu()
     bpy.app.timers.register(regions_ready,first_interval=0.)
     if regions_loaded not in bpy.app.handlers.load_post:bpy.app.handlers.load_post.append(regions_loaded)
 
 def unregister():
     unregister_marker_menu()
+    from . import studio_lighting
+    studio_lighting.unregister()
     from . import pose_mirror
     pose_mirror.unregister()
     from . import panel_preview,rigging_tools,pose_preview,lip_sync,custom_shapes,attachments,caging
