@@ -682,6 +682,60 @@ def _snapshot_asset_mesh(clone, depsgraph, owned, bake_modifiers=False):
                 clone.modifiers.remove(modifier)
 
 
+texture_warnings=[]
+
+
+def check_texture_files(objects, settings, filepath, resources):
+    """List textures the FBX cannot find; give same-name copies their own name."""
+    import os,shutil
+    from pathlib import Path
+    from .udim import used_nodes
+    mode=settings.get('path_mode','AUTO');embed=mode=='COPY' and settings.get('embed_textures',False)
+    if any(obj.get('_rbx_export_result') for obj in objects):return []  # Prepared avatars always embed.
+    missing=set();copies={}
+    for obj in objects:
+        if obj.type!='MESH':continue
+        for material in obj.data.materials:
+            if not material:continue
+            for node in used_nodes(material):
+                image=node.image if node.type=='TEX_IMAGE' else None
+                if not image or image.source!='FILE':continue
+                path=os.path.normpath(bpy.path.abspath(image.filepath,library=image.library)) if image.filepath else ''
+                if not path or not os.path.isfile(path):
+                    if not (embed and image.packed_file):missing.add(image.name)
+                elif mode=='COPY' and not embed:
+                    copies.setdefault(os.path.basename(path).lower(),{}).setdefault(path,set()).add(image)
+    # Copy names files by their own name, so a second texture with the same
+    # name gets _1, _2... instead of overwriting the first.
+    folder=Path(filepath).with_suffix('.fbm');taken=set(copies);renamed={}
+    for name in sorted(copies):
+        for path in sorted(copies[name])[1:]:
+            stem,suffix=os.path.splitext(os.path.basename(path));number=1
+            while (stem+f'_{number}'+suffix).lower() in taken:number+=1
+            target=folder/(stem+f'_{number}'+suffix);taken.add(target.name.lower())
+            folder.mkdir(parents=True,exist_ok=True);shutil.copyfile(path,target);resources.files.append(target)
+            for image in copies[name][path]:
+                loaded=bpy.data.images.load(str(target),check_existing=False);resources.images.append(loaded)
+                loaded.colorspace_settings.name=image.colorspace_settings.name;loaded.alpha_mode=image.alpha_mode
+                renamed[image]=loaded
+    if renamed:
+        # Only private copies of the materials change; the user's stay as they are.
+        clones={}
+        for obj in objects:
+            if obj.type!='MESH':continue
+            for slot in obj.material_slots:
+                material=slot.material
+                if not material or not material.use_nodes:continue
+                if material not in clones:
+                    clones[material]=None
+                    if any(node.type=='TEX_IMAGE' and node.image in renamed for node in material.node_tree.nodes):
+                        clone=material.copy();resources.materials.append(clone);clones[material]=clone
+                        for node in clone.node_tree.nodes:
+                            if node.type=='TEX_IMAGE' and node.image in renamed:node.image=renamed[node.image]
+                if clones[material]:slot.material=clones[material]
+    return ['Texture not saved as a file, so it will be missing: '+name for name in sorted(missing)]
+
+
 def export_bundle(context, obj, filepath, options, active_uv=False):
     """Export a private scene; never change the user's selection or source data."""
     from . import _body_export_names,pose_preview
@@ -860,7 +914,9 @@ def export_bundle(context, obj, filepath, options, active_uv=False):
             settings['global_matrix'] = (axis_conversion(to_forward=settings.get('axis_forward', '-Z'),
                                                        to_up=settings.get('axis_up', 'Y')).to_4x4()
                                          if settings.get('use_space_transform', True) else Matrix())
-            if scene.rbx_suite_uv in {'ATLAS','SINGLE'}:settings['path_mode']='COPY'
+            # Path Mode is the user's choice: Auto uses the original texture files,
+            # Copy writes them to a new folder next to the FBX.
+            texture_warnings[:]=check_texture_files(parts+clones,settings,filepath,atlas_resources)
             if scene.rbx_export_current_body_pose:
                 from .export_pose import export_in_worker, facial_region
                 rigs = [(original, clone) for original, clone in mapping.items() if clone.type == 'ARMATURE']
@@ -1109,7 +1165,8 @@ class RBXAVATAR_OT_export(bpy.types.Operator, ExportHelper):
             settings = self.as_keywords(ignore=('check_existing', 'filter_glob', 'ui_tab',
                                                  'filepath', 'export_active_uv_only'))
             result = export_bundle(context, obj, self.filepath, settings, self.export_active_uv_only)
-            self.report({'INFO'}, 'Avatar bundle exported; no temporary split parts remain')
+            for warning in texture_warnings:self.report({'WARNING'}, warning)
+            if not texture_warnings:self.report({'INFO'}, 'Avatar bundle exported; no temporary split parts remain')
             return result
         except Exception as exc:
             self.report({'ERROR'}, str(exc)); return {'CANCELLED'}

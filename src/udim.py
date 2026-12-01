@@ -112,10 +112,8 @@ def body_type(obj):
     raise ValueError('Cannot identify the body type of '+obj.name)
 
 def single_images(parts,filepath,resources):
-    import shutil
     groups={}
     for obj in parts:groups.setdefault(body_type(obj),[]).append(obj)
-    folder=Path(filepath).with_suffix('.fbm')
     for kind,objects in groups.items():
         tiles=set()
         for obj in objects:
@@ -138,14 +136,8 @@ def single_images(parts,filepath,resources):
                 if image not in images:
                     source=tile_path(image,1001+tile[0]+10*tile[1])
                     if not source.is_file():raise ValueError('Save/unpack the UDIM tiles first. Missing: '+str(source))
-                    folder.mkdir(parents=True,exist_ok=True)
-                    raw=re.sub(r'\.\d{3}$','',image.name).replace('<UDIM>','').replace('<UVTILE>','')
-                    safe=re.sub(r'[^A-Za-z0-9_.-]+','_',Path(raw).stem.rstrip('._- ')) or 'Texture'
-                    destination=folder/(kind+'_'+safe+source.suffix);number=1
-                    while destination.exists() and destination.read_bytes()!=source.read_bytes():
-                        destination=folder/(kind+'_'+safe+f'_{number}'+source.suffix);number+=1
-                    if not destination.exists():shutil.copyfile(source,destination);resources.files.append(destination)
-                    loaded=bpy.data.images.load(str(destination),check_existing=False);resources.images.append(loaded)
+                    # Point the FBX at the original tile file, never a copy.
+                    loaded=bpy.data.images.load(str(source.resolve()),check_existing=False);resources.images.append(loaded)
                     loaded.colorspace_settings.name=image.colorspace_settings.name;images[image]=loaded
                 node.image=images[image]
         for obj in objects:
