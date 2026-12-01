@@ -321,36 +321,6 @@ class RBC_OT_assign(bpy.types.Operator):
     def execute(self,context):
         from .v4 import assign_selected
         return assign_selected(self,context)
-class RBC_OT_visibility(bpy.types.Operator):
-    bl_idname='rbc.visibility';bl_label='Toggle Control Visibility';bl_options={'REGISTER','UNDO'}
-    def execute(self,context):
-        from . import selected_rig
-        from .maintenance import show_original,show_controls
-        o=selected_rig(context)
-        if not o or not o.get('rbc_manifest'):return {'CANCELLED'}
-        if o.get('rbc_controls_hidden'):show_controls(o)
-        else:show_original(o)
-        return {'FINISHED'}
-
-class RBC_OT_isolate(bpy.types.Operator):
-    bl_idname='rbc.isolate';bl_label='Isolate Control Bones';bl_options={'REGISTER','UNDO'}
-    def execute(self,context):
-        from . import selected_rig
-        o=selected_rig(context)
-        if not o or not o.get('rbc_manifest'):return {'CANCELLED'}
-        data=json.loads(o['rbc_manifest'])
-        active=bool(o.get('rbc_controls_isolated',False))
-        if not active:
-            if o.get('rbc_controls_hidden'):
-                bpy.ops.rbc.visibility()
-            o['rbc_solo_restore']=json.dumps({c.name:c.is_solo for c in o.data.collections_all})
-            from .v4 import isolate_controls
-            isolate_controls(o)
-        else:
-            states=json.loads(o.get('rbc_solo_restore','{}'))
-            for c in o.data.collections_all:c.is_solo=states.get(c.name,False)
-        o['rbc_controls_isolated']=not active
-        return {'FINISHED'}
 
 def remove_rig(obj,context):
     data=json.loads(obj['rbc_manifest']);names=set(data['generated'])|{b.name for b in obj.data.bones if b.get('rbc_generated')}
@@ -456,7 +426,7 @@ class RBC_OT_finish_shape(bpy.types.Operator):
         scene.rbc_edit_rig=None;scene.rbc_edit_shape=None;scene.rbc_edit_bone=''
         return {'FINISHED'}
 
-CLASSES=(RBC_OT_toggle,RBC_OT_assign,RBC_OT_visibility,RBC_OT_isolate,RBC_OT_remove,RBC_OT_edit_shape,RBC_OT_finish_shape)
+CLASSES=(RBC_OT_toggle,RBC_OT_assign,RBC_OT_remove,RBC_OT_edit_shape,RBC_OT_finish_shape)
 def register():
     for cls in CLASSES:bpy.utils.register_class(cls)
     bpy.types.Scene.rbc_edit_rig=PointerProperty(type=bpy.types.Object)

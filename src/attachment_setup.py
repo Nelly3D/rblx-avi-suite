@@ -642,26 +642,6 @@ def select_point(context, point):
     for area in context.screen.areas if context.screen else []:area.tag_redraw()
 
 
-def point_items(self,context):
-    groups=(('Head',ORDER[:4]),('Torso',['Neck_Att','BodyFront_Att','BodyBack_Att','WaistCenter_Att','WaistFront_Att','WaistBack_Att','Root_Att']),('Arms',['LeftCollar_Att','RightCollar_Att','LeftShoulder_Att','RightShoulder_Att','LeftGrip_Att','RightGrip_Att']),('Legs',['LeftFoot_Att','RightFoot_Att']))
-    items=[]
-    for group,names in groups:
-        items.append(('',group,''))
-        items.extend((name,LABELS[name],group+' attachment',ORDER.index(name)) for name in names)
-    return items
-
-
-class RBXSUITE_OT_choose_attachment(bpy.types.Operator):
-    bl_idname='rbx_suite.choose_attachment';bl_label='Choose Attachment';bl_property='point'
-    bl_description='Search for an attachment or choose one by body region'
-    point:EnumProperty(items=point_items)
-    def invoke(self,context,event):
-        context.window_manager.invoke_search_popup(self);return {'FINISHED'}
-    def execute(self,context):
-        if not context.scene.rbx_attachment_setup_active:return {'CANCELLED'}
-        select_point(context,self.point);return {'FINISHED'}
-
-
 class RBXSUITE_OT_pick_attachment(bpy.types.Operator):
     bl_idname='rbx_suite.pick_attachment';bl_label='Select Attachment Markers'
     def invoke(self,context,event):
@@ -759,46 +739,6 @@ class RBXSUITE_OT_attachment_session(bpy.types.Operator):
                 if context.area:context.area.tag_redraw()
             return {'FINISHED'}
         except Exception as exc:self.report({'ERROR'},str(exc));return {'CANCELLED'}
-
-
-class RBXSUITE_OT_place_attachment(bpy.types.Operator):
-    bl_idname='rbx_suite.place_attachment';bl_label='Place on Body';bl_description='Click the character surface to place this marker; Esc cancels, then G/R or the gizmo refine its position'
-    def invoke(self,context,event):
-        if not context.scene.rbx_attachment_setup_active:return {'CANCELLED'}
-        if not context.area or context.area.type!='VIEW_3D':return {'CANCELLED'}
-        self.area=context.area;self.region=next(r for r in context.area.regions if r.type=='WINDOW');self.rv3d=context.space_data.region_3d;self.step=context.scene.rbx_attachment_step
-        self.area.header_text_set('Click the body to place '+label(context.scene,self.step)+'; Esc cancels')
-        context.window.cursor_modal_set('CROSSHAIR');context.window_manager.modal_handler_add(self);return {'RUNNING_MODAL'}
-    def cleanup(self,context):
-        global _hover
-        _hover=None;self.area.header_text_set(None);context.window.cursor_modal_restore()
-    def modal(self,context,event):
-        global _hover
-        if not context.scene.rbx_attachment_setup_active or context.scene.rbx_attachment_step!=self.step:self.cleanup(context);return {'CANCELLED'}
-        if event.type in {'ESC','RIGHTMOUSE'}:self.cleanup(context);return {'CANCELLED'}
-        if event.type in {'MOUSEMOVE','LEFTMOUSE'}:
-            from bpy_extras.view3d_utils import region_2d_to_origin_3d,region_2d_to_vector_3d
-            co=(event.mouse_x-self.region.x,event.mouse_y-self.region.y)
-            if not(0<=co[0]<self.region.width and 0<=co[1]<self.region.height):return {'PASS_THROUGH'}
-            origin=region_2d_to_origin_3d(self.region,self.rv3d,co);direction=region_2d_to_vector_3d(self.region,self.rv3d,co)
-            point=surface_hit(context,origin,direction);_hover=point;self.area.tag_redraw()
-            if event.type=='LEFTMOUSE' and event.value=='PRESS' and point is not None:
-                obj=a.find(context.scene,a.target_rig(context.scene),self.step);world=obj.matrix_world.copy();world.translation=point;obj.matrix_world=world;context.view_layer.update();self.cleanup(context);return {'FINISHED'}
-        return {'PASS_THROUGH'}
-    def cancel(self,context):self.cleanup(context)
-
-
-def surface_hit(context,origin,direction):
-    from mathutils.bvhtree import BVHTree
-    best=None;distance=float('inf');rig=a.target_rig(context.scene);depsgraph=context.evaluated_depsgraph_get()
-    for obj in body_objects(context.scene,rig):
-        if not obj.visible_get():continue
-        tree=BVHTree.FromObject(obj,depsgraph);inverse=obj.matrix_world.inverted_safe()
-        hit,normal,index,length=tree.ray_cast(inverse@origin,(inverse.to_3x3()@direction).normalized())
-        if hit is not None:
-            world=obj.matrix_world@hit;value=(world-origin).length
-            if value<distance:distance=value;best=world
-    return best
 
 
 def stored_marker_position(obj):
@@ -1122,7 +1062,7 @@ class RBXSUITE_OT_delete_attachments(bpy.types.Operator):
         return {'FINISHED'}
 
 
-CLASSES=(RBXSUITE_OT_attachment_info,RBXSUITE_OT_choose_attachment,RBXSUITE_OT_pick_attachment,RBXSUITE_OT_attachment_session,RBXSUITE_OT_place_attachment,RBXSUITE_OT_delete_attachments,RBXSUITE_OT_catalog_page)
+CLASSES=(RBXSUITE_OT_attachment_info,RBXSUITE_OT_pick_attachment,RBXSUITE_OT_attachment_session,RBXSUITE_OT_delete_attachments,RBXSUITE_OT_catalog_page)
 PROPS={'rbx_attachment_rig':PointerProperty(type=bpy.types.Object),'rbx_attachment_single':BoolProperty(default=False,options=set()),'rbx_attachment_setup_active':BoolProperty(default=False,options=set()),'rbx_attachment_step':StringProperty(default=ORDER[0]),'rbx_attachment_link_head':BoolProperty(default=True,update=head_link_changed,options=set()),'rbx_attachment_centres':StringProperty(default='[]'),'rbx_attachment_centre':BoolProperty(name='Centre',description='Keep this attachment on the rig centre plane while moving it',get=centre_get,set=centre_set),'rbx_attachment_snapshot':StringProperty(options={'HIDDEN'})}
 
 PROPS['rbx_catalog_page'] = IntProperty(default=0, min=0, options={'SKIP_SAVE'})

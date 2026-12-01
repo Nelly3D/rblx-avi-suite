@@ -184,25 +184,6 @@ def draw_markers():
     attachment_setup.draw_markers()
 
 
-class RBXSUITE_OT_attachments_setup(bpy.types.Operator):
-    bl_idname='rbx_suite.attachments_setup';bl_label='Create / Bind Attachments';bl_options={'REGISTER','UNDO'}
-    reset:BoolProperty(default=False)
-    def execute(self,context):
-        try:setup(context.scene,self.reset)
-        except Exception as exc:self.report({'ERROR'},str(exc));return {'CANCELLED'}
-        return {'FINISHED'}
-class RBXSUITE_OT_attachment_pick(bpy.types.Operator):
-    bl_idname='rbx_suite.attachment_pick';bl_label='Place Attachment'
-    name:StringProperty()
-    def execute(self,context):
-        rig=context.scene.rbc_armature;obj=find(context.scene,rig,self.name) if rig else None
-        if not obj:return {'CANCELLED'}
-        if context.object and context.object.mode!='OBJECT':bpy.ops.object.mode_set(mode='OBJECT')
-        for o in context.selected_objects:o.select_set(False)
-        obj.hide_set(False);obj.select_set(True);context.view_layer.objects.active=obj
-        if context.area and context.area.type=='VIEW_3D' and not bpy.app.background:bpy.ops.wm.tool_set_by_id(name='builtin.move')
-        return {'FINISHED'}
-
 class RBXSUITE_PG_catalog(bpy.types.PropertyGroup):
     asset_id:StringProperty();attachment:StringProperty();gear:BoolProperty(default=False);root:PointerProperty(type=bpy.types.Object)
     scale:FloatProperty(default=1,options={'HIDDEN'}) # legacy storage, ignored by native-size previews
@@ -814,7 +795,7 @@ def set_key(self,value):
     global _api_key
     _api_key=value
 
-CLASSES=(RBXSUITE_OT_attachments_setup,RBXSUITE_OT_attachment_pick,RBXSUITE_PG_catalog,RBXSUITE_OT_catalog,RBXSUITE_OT_add_catalog_items,RBXSUITE_OT_catalog_results,RBXSUITE_OT_manage_catalog,RBXSUITE_OT_remove_catalog_item,RBXSUITE_PT_attachments)
+CLASSES=(RBXSUITE_PG_catalog,RBXSUITE_OT_catalog,RBXSUITE_OT_add_catalog_items,RBXSUITE_OT_catalog_results,RBXSUITE_OT_manage_catalog,RBXSUITE_OT_remove_catalog_item,RBXSUITE_PT_attachments)
 def register():
     global _handle,_front_handle
     for cls in CLASSES:bpy.utils.register_class(cls)

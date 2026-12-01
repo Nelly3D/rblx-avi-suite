@@ -472,41 +472,6 @@ def _draw_overlay():
         gpu.state.line_width_set(1);gpu.state.depth_mask_set(True);gpu.state.depth_test_set('NONE');gpu.state.blend_set('NONE')
 
 
-class RBXAVATAR_OT_setup(bpy.types.Operator):
-    bl_idname = 'rbx_avatar.setup'
-    bl_label = 'Use Active Mesh as Body Mesh'
-    bl_options = {'REGISTER', 'UNDO'}
-
-    def execute(self, context):
-        try:
-            obj = context.active_object
-            if obj is None or obj.type != 'MESH':
-                raise RuntimeError('Select your body mesh')
-            if obj.library or obj.data.library or obj.data.users > 1:
-                raise RuntimeError('Make the body mesh object and mesh local and single-user first')
-            _ensure_scene_properties()
-            context.scene.rbx_avatar_source = obj
-            if obj.mode == 'EDIT':
-                bm = bmesh.from_edit_mesh(obj.data)
-                layer = bm.faces.layers.int.get(REGION) or bm.faces.layers.int.new(REGION)
-                _sync_groups(obj, bm, layer)
-                bmesh.update_edit_mesh(obj.data)
-            else:
-                if obj.data.attributes.get(REGION) is None:
-                    obj.data.attributes.new(REGION, 'INT', 'FACE')
-                bm = bmesh.new()
-                try:
-                    bm.from_mesh(obj.data)
-                    _sync_groups(obj, bm, bm.faces.layers.int[REGION])
-                    bm.to_mesh(obj.data)
-                finally:
-                    bm.free()
-            self.report({'INFO'}, 'Body regions ready. Select faces in Edit Mode and assign a part')
-            return {'FINISHED'}
-        except Exception as exc:
-            self.report({'ERROR'}, str(exc)); return {'CANCELLED'}
-
-
 class RBXAVATAR_OT_assign(bpy.types.Operator):
     bl_idname = 'rbx_avatar.assign'
     bl_label = 'Assign Selected Faces to Part'
@@ -613,15 +578,6 @@ def export_assets(context, obj):
         assets.update(other_rigs)
     assets.update(set_markers)
     return assets
-
-
-def hide_preview(context, obj):
-    collection = generated_collection(context.scene, obj)
-    if collection:
-        collection.hide_viewport = True
-        collection.hide_render = True
-    obj.hide_set(False)
-    context.view_layer.update()
 
 
 def _remove_generated(collection, parts):
@@ -1020,50 +976,6 @@ class operator_proxy:
         print('Roblox Bundle Export:', message)
 
 
-class RBXAVATAR_OT_build(bpy.types.Operator):
-    bl_idname = 'rbx_avatar.build'
-    bl_label = 'Validate Body Parts'
-    bl_description = 'Check current-frame split parts and caps, then remove the test geometry; Show Parts creates an explicit preview'
-    bl_options = {'REGISTER', 'UNDO'}
-
-    def execute(self, context):
-        collection = None
-        parts = []
-        try:
-            obj = source(context)
-            scene = context.scene
-            collection, parts = build_parts(context, obj, True, scene.rbx_avatar_cap_existing,
-                                             scene.rbx_avatar_require_all, transient=True)
-            hide_preview(context, obj)
-            self.report({'INFO'}, 'Validated %d parts; validation geometry is removed' % len(parts))
-            return {'FINISHED'}
-        except Exception as exc:
-            self.report({'ERROR'}, str(exc)); return {'CANCELLED'}
-        finally:
-            _remove_generated(collection, parts)
-
-
-class RBXAVATAR_OT_show(bpy.types.Operator):
-    bl_idname = 'rbx_avatar.show'
-    bl_label = 'Show Body Mesh'
-    bl_options = {'REGISTER', 'UNDO'}
-    generated: BoolProperty(default=False, options={'HIDDEN'})
-
-    def execute(self, context):
-        try:
-            obj = source(context)
-            if self.generated:
-                return bpy.ops.rbx_suite.preview()
-            else:
-                hide_preview(context, obj)
-                context.view_layer.objects.active = obj
-                obj.select_set(True)
-            _redraw()
-            return {'FINISHED'}
-        except Exception as exc:
-            self.report({'ERROR'}, str(exc)); return {'CANCELLED'}
-
-
 def export_summary(context, body):
     assets = export_assets(context, body)
     all_bones = deform_bones = attachments = cages = 0
@@ -1170,19 +1082,7 @@ class RBXAVATAR_OT_export(bpy.types.Operator, ExportHelper):
             self.report({'ERROR'}, str(exc)); return {'CANCELLED'}
 
 
-class RBXAVATAR_PT_tools(bpy.types.Panel):
-    bl_label = 'Avatar Export'
-    bl_idname = 'RBXAVATAR_PT_tools'
-    bl_space_type = 'VIEW_3D'
-    bl_region_type = 'UI'
-    bl_category = 'Roblox'
-
-    def draw(self, context):
-        pass
-
-
-CLASSES = (RBXAVATAR_OT_setup, RBXAVATAR_OT_assign, RBXAVATAR_OT_select,
-           RBXAVATAR_OT_build, RBXAVATAR_OT_show, RBXAVATAR_OT_export, RBXAVATAR_PT_tools)
+CLASSES = (RBXAVATAR_OT_assign, RBXAVATAR_OT_select, RBXAVATAR_OT_export)
 
 
 @bpy.app.handlers.persistent

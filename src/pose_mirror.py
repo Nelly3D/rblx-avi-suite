@@ -9,10 +9,6 @@ from .controls.facs import pose_data, pose_list
 from .controls.facs_generate import selected_pair
 
 FOLLOW = ('eye_follow', 'jaw_follow')
-DIRECTIONS = (
-    ('LEFT_RIGHT', 'Left to Right', 'Copy left-side control motion to the right'),
-    ('RIGHT_LEFT', 'Right to Left', 'Copy right-side control motion to the left'),
-)
 
 
 def counterpart(name):
@@ -31,11 +27,6 @@ def mirror_basis(source, target):
     target_axes = target.bone.matrix_local.to_quaternion().to_matrix()
     basis = (target_axes.transposed() @ Matrix.Diagonal((-1., 1., 1.)) @ source_axes).to_4x4()
     return source, target, basis, basis.inverted()
-SCOPES = (
-    ('CURRENT', 'Current Pose', 'Mirror the mapped pose at the playhead'),
-    ('ALL', 'All Poses', 'Mirror all enabled expression frames'),
-    ('SELECTED', 'Selected Poses', 'Mirror only the poses checked here'),
-)
 
 
 def control_pairs(rig, direction):
@@ -77,143 +68,6 @@ def sample_pose(pairs, follow):
     return [(basis @ source.matrix_basis @ inverse,
              {key: source[key] for key in FOLLOW if follow and key in source and key in target})
             for source, target, basis, inverse in pairs]
-
-
-def requested_frames(context, body, settings, chosen):
-    rows = pose_data.enabled_entries(body)
-    if settings.scope == 'CURRENT':
-        return [frame for frame, _, _ in rows
-                if frame == context.scene.frame_current and context.scene.frame_subframe == 0]
-    if settings.scope == 'ALL':
-        return [frame for frame, _, _ in rows]
-    return [frame for frame, _, name in rows if name in chosen]
-
-
-class RBXSUITE_PG_mirror_settings(bpy.types.PropertyGroup):
-    direction: bpy.props.EnumProperty(name='Direction', items=DIRECTIONS)
-    scope: bpy.props.EnumProperty(name='Poses', items=SCOPES)
-    follow: bpy.props.BoolProperty(name='Copy Follow Values', default=True,
-                                   description='Copy Eye Follow and Jaw Follow where both controls support them')
-    selected: bpy.props.StringProperty(default='[]', options={'HIDDEN'})
-
-
-class RBXSUITE_UL_mirror_poses(bpy.types.UIList):
-    def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
-        layout.prop(item, 'enabled', text=pose_list.pose_label(item.name.replace('_', ' + ')))
-
-
-class RBXSUITE_PG_mirror_pose_row(bpy.types.PropertyGroup):
-    enabled: bpy.props.BoolProperty()
-
-
-class MirrorSettingsUI:
-    def load_settings(self, context):
-        settings = context.scene.rbx_mirror_pose_settings
-        self.direction, self.scope, self.follow = settings.direction, settings.scope, settings.follow
-        self.rows.clear()
-        chosen = set(json.loads(settings.selected))
-        for _, _, name in pose_data.enabled_entries(pose_list.active(context)):
-            row = self.rows.add()
-            row.name, row.enabled = name, name in chosen
-
-    def draw(self, context):
-        self.layout.prop(self, 'direction', text='Direction')
-        self.layout.prop(self, 'scope', text='Poses')
-        if self.scope == 'SELECTED':
-            self.layout.template_list('RBXSUITE_UL_mirror_poses', '', self, 'rows',
-                                      self, 'index', rows=5, sort_lock=True)
-        self.layout.prop(self, 'follow')
-
-
-class RBXSUITE_OT_mirror_settings(MirrorSettingsUI, bpy.types.Operator):
-    bl_idname = 'rbx_suite.mirror_pose_settings'
-    bl_label = 'Mirror Poses Settings'
-    bl_options = {'INTERNAL'}
-
-    direction: bpy.props.EnumProperty(items=DIRECTIONS)
-    scope: bpy.props.EnumProperty(items=SCOPES)
-    follow: bpy.props.BoolProperty(name='Copy Follow Values')
-    rows: bpy.props.CollectionProperty(type=RBXSUITE_PG_mirror_pose_row)
-    index: bpy.props.IntProperty()
-
-    def invoke(self, context, event):
-        self.load_settings(context)
-        return context.window_manager.invoke_props_dialog(self, width=340)
-
-    def execute(self, context):
-        settings = context.scene.rbx_mirror_pose_settings
-        settings.direction, settings.scope, settings.follow = self.direction, self.scope, self.follow
-        settings.selected = json.dumps([row.name for row in self.rows if row.enabled])
-        return {'FINISHED'}
-
-
-class RBXSUITE_OT_mirror_pose(MirrorSettingsUI, bpy.types.Operator):
-    bl_idname = 'rbx_suite.mirror_pose'
-    bl_label = 'Mirror Poses'
-    bl_description = 'Mirror one side of the face onto the other at the chosen frames in the active Action'
-    bl_options = {'REGISTER', 'UNDO'}
-
-    direction: bpy.props.EnumProperty(items=DIRECTIONS, options={'SKIP_SAVE'})
-    scope: bpy.props.EnumProperty(items=SCOPES, options={'SKIP_SAVE'})
-    follow: bpy.props.BoolProperty(name='Copy Follow Values', options={'SKIP_SAVE'})
-    rows: bpy.props.CollectionProperty(type=RBXSUITE_PG_mirror_pose_row, options={'SKIP_SAVE'})
-    index: bpy.props.IntProperty(options={'SKIP_SAVE'})
-
-    def invoke(self, context, event):
-        self.load_settings(context)
-        return self.execute(context)
-
-    def execute(self, context):
-        scene = context.scene
-        if not any(self.properties.is_property_set(key) for key in ('scope', 'direction', 'follow')):
-            self.load_settings(context)
-        try:
-            rig, body = selected_pair(context)
-            animation = rig.animation_data
-            if not animation or not animation.action or animation.use_tweak_mode:
-                raise ValueError('Assign a facial Action and leave NLA Tweak Mode first')
-            if not animation.action.is_editable:
-                raise ValueError('The active Action is read-only')
-            if rig.mode == 'EDIT':
-                raise ValueError('Leave Edit Mode to mirror facial poses')
-            frames = requested_frames(context, body, self, {row.name for row in self.rows if row.enabled})
-            if not frames:
-                raise ValueError('Choose a mapped expression frame or select poses in Mirror Pose Settings')
-            pairs = control_pairs(rig, self.direction)
-            if not pairs:
-                raise ValueError('No left and right facial control pairs were found')
-        except ValueError as error:
-            self.report({'WARNING'}, str(error))
-            return {'CANCELLED'}
-
-        nla = animation.use_nla
-        original_frame, subframe = scene.frame_current, scene.frame_subframe
-        samples = {}
-        writing = False
-        try:
-            animation.use_nla = False
-            # Read all source frames before writing any new keys.
-            for frame in frames:
-                if frame != scene.frame_current or scene.frame_subframe:
-                    scene.frame_set(frame)
-                samples[frame] = sample_pose(pairs, self.follow)
-            for frame, values in samples.items():
-                scene.frame_set(frame)
-                writing = True
-                write_pose(frame, pairs, values)
-        except Exception as error:
-            if writing:
-                # Keep Blender's undo step available if some keys were already written.
-                self.report({'WARNING'}, f'Mirror Poses stopped. Undo to restore the previous pose keys. {error}')
-                return {'FINISHED'}
-            self.report({'ERROR'}, str(error))
-            return {'CANCELLED'}
-        finally:
-            animation.use_nla = nla
-            scene.frame_set(original_frame, subframe=subframe)
-        count = len(frames)
-        self.report({'INFO'}, f'Mirrored {count} {"pose" if count == 1 else "poses"} in {animation.action.name}')
-        return {'FINISHED'}
 
 
 # Pose menu labels. Keep them here so they are easy to rename.
@@ -350,18 +204,6 @@ def current_pose_name(context):
         if frame == scene.frame_current:
             return name
     return None
-
-
-class RBXSUITE_OT_mirror_to_counterpart(bpy.types.Operator):
-    bl_idname = 'rbx_suite.mirror_to_counterpart'
-    bl_label = 'Flip to Opposite Side'
-    bl_description = 'Flip facial motion into the matching pose on the opposite side'
-    bl_options = {'UNDO', 'INTERNAL'}
-
-    source_name: bpy.props.StringProperty(options={'SKIP_SAVE'})
-
-    def execute(self, context):
-        return flip_single(self, context, self.source_name)
 
 
 class RBXSUITE_OT_flip_current_pose(bpy.types.Operator):
@@ -562,9 +404,7 @@ def uninstall_pose_menu():
     menu.remove(draw_flip_fallback)
 
 
-CLASSES = (RBXSUITE_PG_mirror_settings, RBXSUITE_PG_mirror_pose_row, RBXSUITE_UL_mirror_poses,
-           RBXSUITE_OT_mirror_settings, RBXSUITE_OT_mirror_pose, RBXSUITE_OT_mirror_to_counterpart,
-           RBXSUITE_OT_flip_current_pose, RBXSUITE_OT_go_to_counterpart, RBXSUITE_OT_flip_all_poses)
+CLASSES = (RBXSUITE_OT_flip_current_pose, RBXSUITE_OT_go_to_counterpart, RBXSUITE_OT_flip_all_poses)
 
 
 # ---------------------------------------------------------------------------
@@ -670,7 +510,6 @@ AUTO_HANDLERS = ((bpy.app.handlers.depsgraph_update_post, _auto_depsgraph),
 def register():
     for cls in CLASSES:
         bpy.utils.register_class(cls)
-    bpy.types.Scene.rbx_mirror_pose_settings = bpy.props.PointerProperty(type=RBXSUITE_PG_mirror_settings)
     bpy.types.Scene.rbx_auto_flip_poses = bpy.props.BoolProperty(
         name=AUTO_FLIP_LABEL, default=False, update=_auto_toggled,
         description='While on, keyed changes to a sided facial pose at the playhead are flipped '
@@ -689,6 +528,5 @@ def unregister():
         bpy.app.timers.unregister(_run_auto_flip)
     _auto.update(busy=False, pending=False, seen={})
     del bpy.types.Scene.rbx_auto_flip_poses
-    del bpy.types.Scene.rbx_mirror_pose_settings
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)

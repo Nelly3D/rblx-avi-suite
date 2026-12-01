@@ -381,33 +381,9 @@ def unregister_marker_menu():
         del bpy.types.Action.rbx_show_facs_markers
 
 
-class RBXSUITE_OT_toggle_pose_markers(bpy.types.Operator):
-    bl_idname='rbx_suite.toggle_pose_markers'
-    bl_label='Show Roblox FACS Markers'
-    bl_description="Add or remove FACS labels on the rig's current Action"
-    bl_options={'INTERNAL'}
-
-    def execute(self,context):
-        from .controls.facs import pose_data
-        action=pose_data.current_action(context.scene)
-        error=set_facs_markers(context,not bool(action and action.get('_rbx_owned_pose_markers')))
-        if error:
-            self.report({'WARNING'},error)
-            return {'CANCELLED'}
-        return {'FINISHED'}
-
-
 from .prepared_avatar import RBXSUITE_OT_prepare_export
 
-CLASSES=(RBXSUITE_OT_toggle_pose_markers,RBXSUITE_OT_prepare_export,RBXSUITE_OT_find_face_root,RBXSUITE_OT_rest_pose,RBXSUITE_OT_active,RBXSUITE_OT_edit_body,RBXSUITE_OT_assign_next,RBXSUITE_OT_rig_view,RBXSUITE_OT_next,RBXSUITE_PT_main,RBXSUITE_PT_rig,RBXSUITE_PT_face)
-
-def configure_panels():
-    from . import avatar_parts,selection,controls
-    from .controls import facs_generate,facs
-    hidden=[avatar_parts.RBXAVATAR_PT_tools,controls.RBC_PT_main,facs_generate.RBC_PT_facs_generate,facs.VIEW3D_PT_roblox_facs,facs.VIEW3D_PT_roblox_facs_poses]
-    for cls in hidden:
-        cls.bl_category='Roblox';cls.bl_parent_id='';cls.poll=classmethod(lambda cls,context:False)
-    cls=selection.SBS_PT_panel;cls.bl_category='Roblox';cls.bl_parent_id='';cls.bl_label='Object Groups';cls.bl_order=4;cls.bl_options=set();cls.draw_header=lambda self,context:self.layout.label(text='',icon='OUTLINER_COLLECTION');cls.poll=classmethod(lambda cls,context:False)
+CLASSES=(RBXSUITE_OT_prepare_export,RBXSUITE_OT_find_face_root,RBXSUITE_OT_rest_pose,RBXSUITE_OT_active,RBXSUITE_OT_edit_body,RBXSUITE_OT_assign_next,RBXSUITE_OT_rig_view,RBXSUITE_OT_next,RBXSUITE_PT_main,RBXSUITE_PT_rig,RBXSUITE_PT_face)
 
 def regions_ready():
     if not hasattr(bpy.data,'scenes'):return .1
@@ -438,7 +414,6 @@ def header_icon(icon):
     return draw_header
 
 def register():
-    configure_panels()
     for cls,icon in ((RBXSUITE_PT_main,'EXPORT'),(RBXSUITE_PT_rig,'ARMATURE_DATA'),(RBXSUITE_PT_face,'ACTION')):
         cls.draw_header=header_icon(icon)
     for cls in CLASSES:bpy.utils.register_class(cls)
