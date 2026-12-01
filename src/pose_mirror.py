@@ -562,18 +562,6 @@ def uninstall_pose_menu():
     menu.remove(draw_flip_fallback)
 
 
-def draw_counterpart_menu(menu, context):
-    from . import pose_preview
-    item = getattr(context, 'rbx_facs_pose_item', None)
-    if item is None:
-        return
-    row = menu.layout.row()
-    row.enabled = bool(counterpart(item.name)) and not pose_preview.running()
-    row.operator_context = 'EXEC_DEFAULT'
-    row.operator('rbx_suite.mirror_to_counterpart', icon='MOD_MIRROR').source_name = item.name
-    menu.layout.separator()
-
-
 CLASSES = (RBXSUITE_PG_mirror_settings, RBXSUITE_PG_mirror_pose_row, RBXSUITE_UL_mirror_poses,
            RBXSUITE_OT_mirror_settings, RBXSUITE_OT_mirror_pose, RBXSUITE_OT_mirror_to_counterpart,
            RBXSUITE_OT_flip_current_pose, RBXSUITE_OT_go_to_counterpart, RBXSUITE_OT_flip_all_poses)

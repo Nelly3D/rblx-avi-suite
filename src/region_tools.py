@@ -117,8 +117,6 @@ class RBXSUITE_OT_head_shells(bpy.types.Operator):
      for f in shell:f[layer]=1
      added+=len(shell);shells+=1
    a._sync_groups(obj,bm,layer);bmesh.update_edit_mesh(obj.data,destructive=False);a._redraw()
-   from . import panel_preview
-   panel_preview.invalidate()
    self.report({'INFO'},f'{shells} loose shells / {added} faces included in Head; Undo is available')
    return {'FINISHED'}
   except Exception as exc:self.report({'ERROR'},str(exc));return {'CANCELLED'}

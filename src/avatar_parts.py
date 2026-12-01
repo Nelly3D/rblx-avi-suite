@@ -521,8 +521,6 @@ class RBXAVATAR_OT_assign(bpy.types.Operator):
             region = 0 if self.clear else int(context.scene.rbx_avatar_part)
             n = assign_faces(obj, region)
             _redraw()
-            from . import panel_preview
-            panel_preview.invalidate()
             self.report({'INFO'}, '%d faces assigned' % n)
             return {'FINISHED'}
         except Exception as exc:
@@ -783,8 +781,8 @@ def export_bundle(context, obj, filepath, options, active_uv=False):
     clones = []
     owned = []
     original_frame = (frame, subframe)
-    from .udim import AtlasResources,convert
-    atlas_resources=AtlasResources()
+    from .udim import ExportResources,convert
+    export_resources=ExportResources()
     succeeded=False
     try:
         collection, parts = build_parts(context, obj, bake_shapes=True,
@@ -897,7 +895,7 @@ def export_bundle(context, obj, filepath, options, active_uv=False):
                     part.data.uv_layers[0].active_render = True
         from .suite_ui import prepare_export_metadata
         prepare_export_metadata(obj,parts,clones)
-        convert(parts,scene.rbx_suite_uv,filepath,atlas_resources)
+        convert(parts,scene.rbx_suite_uv,filepath,export_resources)
         with context.temp_override(scene=temporary_scene, view_layer=temporary_scene.view_layers[0]):
             temporary_scene.frame_set(frame, subframe=subframe)
             depsgraph = bpy.context.evaluated_depsgraph_get()
@@ -916,7 +914,7 @@ def export_bundle(context, obj, filepath, options, active_uv=False):
                                          if settings.get('use_space_transform', True) else Matrix())
             # Path Mode is the user's choice: Auto uses the original texture files,
             # Copy writes them to a new folder next to the FBX.
-            texture_warnings[:]=check_texture_files(parts+clones,settings,filepath,atlas_resources)
+            texture_warnings[:]=check_texture_files(parts+clones,settings,filepath,export_resources)
             if scene.rbx_export_current_body_pose:
                 from .export_pose import export_in_worker, facial_region
                 rigs = [(original, clone) for original, clone in mapping.items() if clone.type == 'ARMATURE']
@@ -953,7 +951,7 @@ def export_bundle(context, obj, filepath, options, active_uv=False):
                     bpy.data.armatures.remove(datablock)
                 elif isinstance(datablock, bpy.types.Action):
                     bpy.data.actions.remove(datablock)
-        atlas_resources.close(failed=not succeeded)
+        export_resources.close(failed=not succeeded)
         # Native animation export visits frames in the private scene only.
         if (scene.frame_current, scene.frame_subframe) != original_frame:
             scene.frame_set(frame, subframe=subframe)

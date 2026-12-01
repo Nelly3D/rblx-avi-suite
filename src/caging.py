@@ -1,8 +1,8 @@
-"""Region- and landmark-guided cage fitting, retaining Roblox template topology/UVs."""
-import bpy,bmesh,json
+"""Helper-guided cage fitting, retaining Roblox template topology/UVs."""
+import bpy,json
 from mathutils import Vector,Matrix
 from mathutils.bvhtree import BVHTree
-from bpy.props import PointerProperty,CollectionProperty,StringProperty,IntProperty,FloatProperty,FloatVectorProperty,EnumProperty,BoolProperty
+from bpy.props import PointerProperty,CollectionProperty,StringProperty,FloatProperty,BoolProperty
 from . import avatar_parts as a
 from .attachments import templates
 
@@ -11,85 +11,12 @@ HEAD_GUIDES={
  'EYE_L':('Left Eye Center',(55,84,285,103,53,58,284,57)),
  'EYE_R':('Right Eye Center',(176,205,299,224,174,179,300,178)),
  'NECK':('Neck Base',(42,245,255,241,242,254,243,246,43,125,122,133,121,120,134,124))}
-PAIRED_GUIDES = {
-    'SHOULDER': ('Shoulder', 'LeftUpperArm', 'UpperTorso'),
-    'ELBOW': ('Elbow', 'LeftUpperArm', 'LeftLowerArm'),
-    'WRIST': ('Wrist', 'LeftLowerArm', 'LeftHand'),
-    'PALM': ('Palm', 'LeftHand', None),
-    'HIP': ('Hip', 'LeftUpperLeg', 'LowerTorso'),
-    'KNEE': ('Knee', 'LeftUpperLeg', 'LeftLowerLeg'),
-    'ANKLE': ('Ankle', 'LeftLowerLeg', 'LeftFoot'),
-}
-FACE_GUIDES = {
-    'UPPER_LIP': ('Upper Lip', (3, 20, 10)),
-    'LOWER_LIP': ('Lower Lip', (2, 22, 12)),
-}
-GUIDE_LABELS = {key: label for key, (label, _) in (HEAD_GUIDES | FACE_GUIDES).items()}
-for key, (label, _, _) in PAIRED_GUIDES.items():
-    for side, suffix in (('Left', 'L'), ('Right', 'R')):
-        GUIDE_LABELS[f'{key}_{suffix}'] = f'{side} {label}'
-GUIDE_ORDER = ('EYE_L', 'EYE_R', 'UPPER_LIP', 'LOWER_LIP', 'NECK') + tuple(
-    f'{key}_{side}' for key in PAIRED_GUIDES for side in ('L', 'R')
-)
 
 
 def cage_body(scene):
     body = scene.rbx_cage_body or scene.rbx_avatar_source
     return body if body and body.name in scene.objects else None
 
-
-def landmark_anchors(key):
-    head = HEAD_GUIDES | FACE_GUIDES
-    if key in head:
-        return [('Head', head[key][1])]
-    landmark, side = key.rsplit('_', 1)
-    _, part, neighbor = PAIRED_GUIDES[landmark]
-    if side == 'R':
-        part = part.replace('Left', 'Right')
-        neighbor = neighbor.replace('Left', 'Right') if neighbor else None
-    cages = templates()['cages']
-    points = [Vector(v) for v in cages[part+'_OuterCage']['vertices']]
-    if not neighbor:
-        center = sum(points, Vector()) / len(points)
-        front = Vector((center.x, min(p.y for p in points), center.z))
-        return [(part, sorted(range(len(points)), key=lambda i: (points[i]-front).length_squared)[:4])]
-    adjacent = [Vector(v) for v in cages[neighbor+'_OuterCage']['vertices']]
-    # Find matching neighborhoods on both sides of the template joint.
-    distances = sorted(
-        ((p-q).length_squared, i, j) for i, p in enumerate(points) for j, q in enumerate(adjacent)
-    )
-    indices = list(dict.fromkeys(i for _, i, _ in distances))[:6]
-    other_indices = list(dict.fromkeys(j for _, _, j in distances))[:6]
-    return [(part, indices), (neighbor, other_indices)]
-
-
-def set_landmark(scene, body, key, world):
-    points = [(key, body.matrix_world.inverted_safe() @ world)]
-    if scene.rbx_cage_guide_mirror and key.endswith(('_L', '_R')):
-        point = points[0][1].copy()
-        point.x = -point.x
-        points.append((key[:-1]+('R' if key.endswith('_L') else 'L'), point))
-    for landmark, target in points:
-        for part, indices in landmark_anchors(landmark):
-            guide = next((g for g in scene.rbx_cage_guides
-                          if g.part == part and g.landmark == landmark
-                          and (g.body == body or (not g.body and body == scene.rbx_avatar_source))), None)
-            if guide is None:
-                guide = scene.rbx_cage_guides.add()
-            guide.part = part
-            guide.body = body
-            guide.landmark = landmark
-            guide.indices = json.dumps(indices)
-            guide.vertex = indices[0]
-            guide.target = target
-
-
-def body_guides(scene, body):
-    return [g for g in scene.rbx_cage_guides
-            if g.body == body or (not g.body and body == scene.rbx_avatar_source)]
-
-
-def guide_indices(guide):return json.loads(guide.indices) if guide.indices else [guide.vertex]
 
 FACE_LOOPS = (HEAD_GUIDES['EYE_L'][1], HEAD_GUIDES['EYE_R'][1], HEAD_GUIDES['MOUTH'][1])
 
@@ -103,10 +30,6 @@ def face_edges():
             counts[edge] = counts.get(edge,0)+1
     return [tuple(sorted((a,b))) for loop in FACE_LOOPS
             for a,b in zip(loop, loop[1:]+loop[:1]) if counts.get(tuple(sorted((a,b))))==1]
-
-
-def guide_mesh(scene, body):
-    return next((obj for obj in scene.objects if obj.get('_rbx_cage_guides_mesh') and obj.parent==body), None)
 
 
 def fitted_wire(scene):
@@ -178,28 +101,6 @@ def joint_contour(part, other, source):
     return [(i,pairs[i]) for i in loop]
 
 
-def contour_points(first, second, loop, tree, clearance):
-    seeds = [(first[i]+second[j])*.5 for i,j in loop]
-    center = sum(seeds,Vector())/len(seeds)
-    # The oriented area of the loop defines the cross-section plane.
-    normal = sum(((a-center).cross(b-center) for a,b in zip(seeds,seeds[1:]+seeds[:1])),Vector()).normalized()
-    if normal.length_squared<.5:
-        return seeds
-    radius = max((p-center).length for p in seeds)
-    result = []
-    for seed in seeds:
-        radial = seed-center
-        radial -= normal*normal.dot(radial)
-        direction = radial.normalized()
-        origin = center+direction*radius*1.75
-        hit,_,_,_ = tree.ray_cast(origin,-direction,radius*1.75)
-        if hit is not None and (hit-seed).length<radius*.65:
-            result.append(hit+direction*clearance)
-        else:
-            result.append(seed+direction*clearance)
-    return result
-
-
 def oriented_fit(part, source_points, target_points, basis):
     if part in ('Head','UpperTorso','LowerTorso','LeftFoot','RightFoot'):
         source_rotation,target_rotation=Matrix.Identity(3),basis
@@ -211,149 +112,6 @@ def oriented_fit(part, source_points, target_points, basis):
     return [target_rotation@point for point in fitted_points(
         [source_inv@point for point in source_points],
         [target_inv@point for point in target_points])]
-
-
-def create_guide_mesh(context, body):
-    scene = context.scene
-    evaluated = body.evaluated_get(context.evaluated_depsgraph_get())
-    mesh = evaluated.data
-    regions = mesh.attributes.get(a.REGION)
-    split = cage_part(body)
-    by_part = {}
-    if split:
-        by_part[split] = [v.co.copy() for v in mesh.vertices]
-    elif regions:
-        for poly in mesh.polygons:
-            region = regions.data[poly.index].value
-            if 0 < region <= len(a.PARTS):
-                by_part.setdefault(a.PARTS[region-1], set()).update(poly.vertices)
-        by_part = {part: [mesh.vertices[i].co.copy() for i in ids] for part, ids in by_part.items()}
-    if not by_part:
-        raise ValueError('Assign body regions in Export Avatar first')
-    sources = templates()['cages']
-    mapped = {part: fitted_points([Vector(v) for v in sources[part+'_OuterCage']['vertices']], points)
-              for part, points in by_part.items()}
-    points, edges, mapping = [], [], []
-    contours = []
-    if 'Head' in mapped:
-        ids = [i for loop in FACE_LOOPS for i in loop]
-        offsets = {vertex: i for i, vertex in enumerate(ids)}
-        edges = [(offsets[a], offsets[b]) for a,b in face_edges()]
-        points.extend(mapped['Head'][i] for i in ids)
-        mapping.extend([[['Head', [i]]] for i in ids])
-    if not split:
-        world = body.matrix_world
-        inverse = world.inverted_safe()
-        coords = [world@v.co for v in mesh.vertices]
-        basis = body_basis(body,mesh,coords,regions)
-        joint_maps = {part: oriented_fit(part,[Vector(v) for v in sources[part+'_OuterCage']['vertices']],
-                                          [world@v for v in points],basis)
-                      for part,points in by_part.items()}
-        mesh.calc_loop_triangles()
-        by_region = {}
-        for triangle in mesh.loop_triangles:
-            region = regions.data[triangle.polygon_index].value
-            if 0<region<=len(a.PARTS):
-                by_region.setdefault(a.PARTS[region-1], []).append(tuple(triangle.vertices))
-        clearance = (max(v.z for v in coords)-min(v.z for v in coords))*scene.rbx_cage_clearance
-        for part,other in CONTOUR_JOINTS:
-            if part not in mapped or other not in mapped:
-                continue
-            loop = joint_contour(part, other, sources)
-            tree = BVHTree.FromPolygons(coords,by_region[part]+by_region[other],all_triangles=True)
-            start = len(points)
-            ring = list(range(start,start+len(loop)))
-            points.extend(inverse@point for point in contour_points(joint_maps[part],joint_maps[other],loop,tree,clearance))
-            edges.extend(zip(ring,ring[1:]+ring[:1]))
-            mapping.extend([[(part,[i]),(other,[j])] for i,j in loop])
-            contours.append(ring)
-    if 'Head' in mapped:
-        head=sources['Head_OuterCage']
-        boundary=set(HEAD_GUIDES['NECK'][1])
-        head_edges={tuple(sorted((u,v))) for face in head['faces'] for u,v in zip(face,face[1:]+face[:1])}
-        upper={v if u in boundary else u for u,v in head_edges if (u in boundary)!=(v in boundary)}
-        links={u:[v if u==a else a for a,v in head_edges if u in (a,v) and a in upper and v in upper] for u in upper}
-        if all(len(v)==2 for v in links.values()):
-            loop=[min(upper)]
-            while len(loop)<len(upper):
-                loop.append(next(v for v in links[loop[-1]] if v not in loop))
-            start=len(points)
-            ring=list(range(start,start+len(loop)))
-            points.extend(mapped['Head'][i] for i in loop)
-            mapping.extend([[('Head',[i])] for i in loop])
-            edges.extend(zip(ring,ring[1:]+ring[:1]))
-            contours.append(ring)
-    for part in ('LeftHand','RightHand'):
-        if part not in mapped:
-            continue
-        source=sources[part+'_OuterCage']
-        offsets={ids[0]:i for i,groups in enumerate(mapping) for name,ids in groups
-                 if name==part and len(ids)==1}
-        seeds=joint_maps[part] if not split else [body.matrix_world@point for point in mapped[part]]
-        for index,point in enumerate(seeds):
-            if index in offsets:
-                continue
-            offsets[index]=len(points)
-            points.append(body.matrix_world.inverted_safe()@point)
-            mapping.append([(part,[index])])
-        existing={tuple(sorted(edge)) for edge in edges}
-        for face in source['faces']:
-            for first,second in zip(face,face[1:]+face[:1]):
-                edge=tuple(sorted((offsets[first],offsets[second])))
-                if edge not in existing:
-                    edges.append(edge)
-                    existing.add(edge)
-    from . import cage_handles
-    points, edges, mapping, contours, detail = cage_handles.reduce(points, mapping, contours, FACE_LOOPS if 'Head' in mapped else ())
-    data = bpy.data.meshes.new('Cage Guides')
-    data.from_pydata(points, edges, [])
-    obj = bpy.data.objects.new('Cage Guides', data)
-    scene.collection.objects.link(obj)
-    obj.parent = body
-    obj.show_in_front = True
-    obj.hide_render = True
-    obj.lock_location = obj.lock_rotation = obj.lock_scale = (True, True, True)
-    obj['_rbx_cage_preview'] = True
-    obj['_rbx_cage_guides_mesh'] = True
-    obj['_rbx_guide_mapping'] = json.dumps(mapping)
-    obj['_rbx_guide_face'] = 'Head' in mapped
-    obj['_rbx_guide_contours'] = json.dumps(contours)
-    obj['_rbx_guide_version'] = 3
-    obj['_rbx_guide_detail'] = json.dumps(detail)
-    obj['_rbx_guide_rest'] = json.dumps([list(point) for point in points])
-    obj['_rbx_guide_edges'] = json.dumps(sorted(tuple(sorted(edge)) for edge in edges))
-    data.use_mirror_x = True
-    for vertex in data.vertices:
-        vertex.select = False
-    return obj
-
-
-def edited_anchors(scene, body):
-    obj = guide_mesh(scene, body)
-    if not obj:
-        return {}
-    mapping = json.loads(obj['_rbx_guide_mapping'])
-    expected = json.loads(obj['_rbx_guide_edges'])
-    edges = sorted(sorted(edge.vertices) for edge in obj.data.edges)
-    if len(obj.data.vertices)!=len(mapping) or edges!=expected or obj.data.polygons:
-        raise ValueError('Cage guide topology changed. Undo added or deleted points before fitting')
-    if '_rbx_guide_detail' in obj:
-        from .cage_handles import expanded
-        controls = [v.co for v in obj.data.vertices]
-        anchors = {}
-        for point, moved, groups in expanded(obj, controls):
-            if moved:
-                for part, indices in groups:
-                    anchors.setdefault(part, []).append((indices,obj.matrix_world @ point))
-        return anchors
-    anchors = {}
-    for vertex, rest, groups in zip(obj.data.vertices, json.loads(obj['_rbx_guide_rest']), mapping):
-        if (vertex.co-Vector(rest)).length_squared<1e-12:
-            continue
-        target = obj.matrix_world @ vertex.co
-        for part, indices in groups:
-            anchors.setdefault(part, []).append((indices, target))
-    return anchors
 
 
 def shared_wire_data(parts):
@@ -465,234 +223,6 @@ def cage_regions(body, mesh, rig):
                 counts[vertex_part[i]] = counts.get(vertex_part[i], 0)+1
         values.append(a.PARTS.index(max(counts, key=counts.get))+1 if counts else 0)
     return _Regions(values)
-
-
-def repair_wire_clearance(context, wire, parts):
-    """Resolve sampled penetrations on the welded surface in its displayed pose."""
-    body = cage_body(context.scene)
-    context.view_layer.update()
-    depsgraph = context.evaluated_depsgraph_get()
-    target = body.evaluated_get(depsgraph)
-    mesh = target.data
-    mesh.calc_loop_triangles()
-    coords = [target.matrix_world @ v.co for v in mesh.vertices]
-    height = max(p.z for p in coords)-min(p.z for p in coords)
-    margin = height*context.scene.rbx_cage_clearance
-    tolerance = max(height*.00015, 1e-8)
-    flip = target.matrix_world.to_3x3().determinant()<0
-    attr = cage_regions(body, mesh, wire.parent) or mesh.attributes.get(a.REGION)
-    split = cage_part(body)
-    by_region = {}
-    for tri in mesh.loop_triangles:
-        region = split or (a.PARTS[attr.data[tri.polygon_index].value-1]
-                           if 0<attr.data[tri.polygon_index].value<=len(a.PARTS) else '')
-        by_region.setdefault(region,[]).append(tuple(tri.vertices))
-    mapping = json.loads(wire['_rbx_cage_fitted_wire'])
-    samples = {}
-    for part in parts:
-        key = part['rbx_cage_part']
-        triangles = by_region[key]
-        if key=='Head':
-            triangles = outer_head_triangles(triangles,coords)
-        tree = BVHTree.FromPolygons(coords,triangles,all_triangles=True)
-        indices = mapping[key]
-        # Sample corners, edge midpoints and face interiors to catch bridging through convex areas.
-        locations = {(i,) for i in indices}
-        for poly in part.data.polygons:
-            face = tuple(indices[i] for i in poly.vertices)
-            locations.add(face)
-            locations.update(tuple(sorted((i,j))) for i,j in zip(face,face[1:]+face[:1]))
-            for i in range(1,len(face)-1):
-                locations.add((face[0],face[i],face[i+1]))
-        samples[key] = (tree, sorted(locations))
-
-    rig = wire.parent
-    transforms = []
-    for vertex in wire.data.vertices:
-        matrix = wire.matrix_world.copy()
-        if rig and rig.data.pose_position!='REST' and vertex.groups:
-            influences = {wire.vertex_groups[g.group].name:g.weight for g in vertex.groups}
-            matrix = matrix @ skin_matrix(influences,rig)
-        transforms.append(matrix)
-    initial = [matrix@v.co for matrix,v in zip(transforms,wire.data.vertices)]
-    values = [point.copy() for point in initial]
-    neighbors = [set() for _ in values]
-    for edge in wire.data.edges:
-        i,j = edge.vertices
-        neighbors[i].add(j)
-        neighbors[j].add(i)
-    scales = [sorted((initial[i]-initial[j]).length for j in linked) for i,linked in enumerate(neighbors)]
-    from .cage_helpers import helper_anchors
-    locked = {mapping[part][i] for part, pins in helper_anchors(context.scene, body).items() if part in mapping for i in pins}
-    head = set(mapping.get('Head', ()))
-    limits = [min(height*(.04 if i in head else .025),
-                  max(margin*2,row[len(row)//2]*(.95 if i in head else .6))) if row else margin
-              for i,row in enumerate(scales)]
-    for i in locked:
-        limits[i] = -1.  # helpers decide these points
-
-    def measure(points, collect=False):
-        shifts = [Vector() for _ in points] if collect else None
-        counts = [0]*len(points) if collect else None
-        contacts = {}
-        penalty = 0.
-        for key,(tree,locations) in samples.items():
-            count = 0
-            for ids in locations:
-                point = sum((points[i] for i in ids),Vector())/len(ids)
-                hit,normal,_,_ = tree.find_nearest(point)
-                if hit is None:
-                    continue
-                if flip:
-                    normal = -normal
-                signed = (point-hit).dot(normal)
-                if signed < -tolerance:
-                    count += 1
-                    penalty += signed*signed
-                    if collect:
-                        for i in ids:
-                            shifts[i] += normal*min(margin-signed,limits[i])
-                            counts[i] += 1
-            contacts[key] = count
-        return penalty,contacts,shifts,counts
-
-    before = measure(values)[1]
-    for _ in range(18):
-        score,_,shifts,counts = measure(values,True)
-        if not score:
-            break
-        direct = [shift/max(count,1) for shift,count in zip(shifts,counts)]
-        deltas = [direct[i]*.8+sum((direct[j] for j in linked),Vector())*.2/max(1,len(linked))
-                  for i,linked in enumerate(neighbors)]
-        for scale in (1.,.5,.25):
-            trial = [point.copy() for point in values]
-            for i,point in enumerate(values):
-                candidate = point+deltas[i]*scale
-                if (candidate-initial[i]).length>limits[i]:
-                    continue
-                if any((reference:=initial[i]-initial[j]).length>tolerance and
-                       ((edge:=candidate-trial[j]).length<reference.length*.5 or
-                        edge.length>reference.length*1.6 or edge.dot(reference)<0)
-                       for j in neighbors[i]):
-                    continue
-                trial[i] = candidate
-            if measure(trial)[0]<score:
-                values = trial
-                break
-        else:
-            break
-    after = measure(values)[1]
-    # Resolve triangle crossings that fall between the original clearance samples.
-    triangles = [tuple(tri.vertices) for tri in mesh.loop_triangles]
-    body_tree = BVHTree.FromPolygons(coords, triangles, all_triangles=True)
-    faces = [tuple(face.vertices) for face in wire.data.polygons]
-    normals = [(coords[b]-coords[a]).cross(coords[c]-coords[a]).normalized()
-               for a,b,c in triangles]
-    baseline = values[:]
-    best = values[:]
-    best_count = float('inf')
-    for _ in range(80):
-        overlaps = BVHTree.FromPolygons(values, faces).overlap(body_tree)
-        if len(overlaps) < best_count:
-            best, best_count = values[:], len(overlaps)
-        if not overlaps:
-            break
-        shifts = {}
-        for face_id, triangle_id in overlaps:
-            normal = -normals[triangle_id] if flip else normals[triangle_id]
-            surface = coords[triangles[triangle_id][0]]
-            face = faces[face_id]
-            moved = False
-            for i in face:
-                depth = margin + (surface-values[i]).dot(normal)
-                if depth > 0:
-                    moved = True
-                    shifts.setdefault(i, []).append(normal * min(depth, height*.004))
-            if not moved:
-                # A convex body feature pokes through the face between its corners:
-                # lift the whole face by how far the body rises above it.
-                corners = [values[i] for i in face]
-                center = sum(corners, Vector())/len(corners)
-                lift = (corners[1]-corners[0]).cross(corners[-1]-corners[0]).normalized()
-                if lift.dot(normal) < 0:
-                    lift = -lift
-                rise = max((coords[v]-center).dot(lift) for v in triangles[triangle_id]) + margin
-                if rise > 0:
-                    for i in face:
-                        shifts.setdefault(i, []).append(lift * min(rise, height*.004))
-        if not shifts:
-            break
-        trial = values[:]
-        for i, offsets in shifts.items():
-            candidate = values[i] + sum(offsets, Vector()) / len(offsets)
-            if (candidate-baseline[i]).length > limits[i]:
-                continue
-            for j in neighbors[i]:
-                reference = baseline[i]-baseline[j]
-                edge = candidate-trial[j]
-                if reference.length > tolerance and (edge.dot(reference) <= 0 or
-                        edge.length < reference.length*.45 or edge.length > reference.length*1.7):
-                    break
-            else:
-                trial[i] = candidate
-        values = trial
-    values = best
-    after = measure(values)[1]
-    for vertex,point,matrix in zip(wire.data.vertices,values,transforms):
-        if (point-initial[vertex.index]).length_squared>0:
-            vertex.co = matrix.inverted_safe()@point
-    wire.data.update()
-    for part in parts:
-        key = part['rbx_cage_part']
-        part['_rbx_cage_contacts_before_repair'] = before[key]
-        part['_rbx_cage_contacts'] = after[key]
-
-
-def shrink_wire(context, wire, parts):
-    """Fit the welded cage from outside in, in its displayed pose."""
-    from .cage_shrink import inflate_fit
-    body = cage_body(context.scene)
-    context.view_layer.update()
-    target = body.evaluated_get(context.evaluated_depsgraph_get())
-    mesh = target.data
-    mesh.calc_loop_triangles()
-    coords = [target.matrix_world @ v.co for v in mesh.vertices]
-    height = max(p.z for p in coords)-min(p.z for p in coords)
-    clearance = height*context.scene.rbx_cage_clearance
-    rig = wire.parent
-    transforms = []
-    for vertex in wire.data.vertices:
-        matrix = wire.matrix_world.copy()
-        if rig and rig.data.pose_position!='REST' and vertex.groups:
-            influences = {wire.vertex_groups[g.group].name:g.weight for g in vertex.groups}
-            matrix = matrix @ skin_matrix(influences,rig)
-        transforms.append(matrix)
-    points = [matrix@v.co for matrix,v in zip(transforms,wire.data.vertices)]
-    faces = [tuple(face.vertices) for face in wire.data.polygons]
-    attr = mesh.attributes.get(a.REGION)
-    split = cage_part(body)
-    body_parts = [None]*len(coords)
-    for poly in mesh.polygons:
-        value = attr.data[poly.index].value if attr else 0
-        part = split or (a.PARTS[value-1] if 0<value<=len(a.PARTS) else None)
-        for index in poly.vertices:
-            body_parts[index] = part
-    mapping = json.loads(wire['_rbx_cage_fitted_wire'])
-    owner = {}
-    for part,indices in mapping.items():
-        for index in indices:
-            owner.setdefault(index,set()).add(part)
-    face_parts = []
-    for face in faces:
-        shared = set.intersection(*(owner[i] for i in face))
-        face_parts.append(next(iter(shared)) if len(shared)==1 else (sorted(shared)[0] if shared else None))
-    # The face needs room to cover lips and brows; small parts such as hands stay close to the template.
-    caps = [2.5 if 'Head' in owner.get(i,()) else .8 for i in range(len(points))]
-    fitted, outside = inflate_fit(points, faces, coords, body_parts, face_parts, clearance, caps=caps)
-    for vertex,point,matrix in zip(wire.data.vertices,fitted,transforms):
-        vertex.co = matrix.inverted_safe()@point
-    wire.data.update()
-    wire['_rbx_cage_outside'] = outside
 
 
 def mirror_pairs(mapping):
@@ -872,106 +402,6 @@ def skin_to_rest(point,groups,rig):
     if rig.data.pose_position=='REST':
         return local
     return skin_matrix(groups,rig).inverted_safe()@local
-
-def contact_samples(vertices,faces):
-    for face in faces:
-        yield tuple(face),sum((vertices[i] for i in face),Vector())/len(face)
-        for j,index in enumerate(face):
-            pair=(index,face[(j+1)%len(face)])
-            yield pair,(vertices[pair[0]]+vertices[pair[1]])*.5
-
-def fit_surface(initial, faces, tree, clearance, anchors, flip):
-    """Relax toward the surface while retaining the template's local edge flow."""
-    neighbors = [set() for _ in initial]
-    for face in faces:
-        for a, b in zip(face, face[1:]+face[:1]):
-            neighbors[a].add(b)
-            neighbors[b].add(a)
-    lengths = [{j:(point-initial[j]).length for j in linked}
-               for point, linked in zip(initial, neighbors)]
-    def acceptable(i, point, values):
-        for j, length in lengths[i].items():
-            if length<1e-8:
-                continue
-            edge=point-values[j]
-            rest=initial[i]-initial[j]
-            if not .38*length<=edge.length<=1.85*length or edge.dot(rest)<0:
-                return False
-        return True
-
-    offsets = [Vector() for _ in initial]
-    # Spread landmark movement along connected cage edges.
-    for _ in range(22):
-        offsets = [anchors[i]-point if i in anchors else
-                   .94*sum((offsets[j] for j in neighbors[i]),Vector())/max(1,len(neighbors[i]))
-                   for i,point in enumerate(initial)]
-    values = [point.copy() for point in initial]
-    # Advance the complete warp together so neighboring guides can move coherently.
-    for fraction in (1.,.8,.6,.4,.2):
-        warped = [point+offset*fraction for point,offset in zip(initial,offsets)]
-        if all(acceptable(i,point,warped) for i,point in enumerate(warped)):
-            values = warped
-            break
-    def surface(point):
-        location, normal, _, _ = tree.find_nearest(point)
-        if location is None:
-            return None, None
-        return location, (-normal if flip else normal)
-
-    def loose(i, point, values):
-        # Only reject folds and extreme stretching; smoothing restores even spacing.
-        for j, length in lengths[i].items():
-            if length<1e-8:
-                continue
-            edge=point-values[j]
-            if not .2*length<=edge.length<=3.*length or edge.dot(initial[i]-initial[j])<=0:
-                return False
-        return True
-
-    free = [i for i in range(len(values)) if i not in anchors]
-    medians = []
-    for i in range(len(values)):
-        rest_edges = sorted(length for length in lengths[i].values() if length>1e-8)
-        medians.append(rest_edges[len(rest_edges)//2] if rest_edges else 0.)
-    # Alternate surface projection with tangential smoothing so the cage follows
-    # strong shape changes (jaw, knees, thumbs) while keeping template spacing.
-    for step in range(40):
-        weight = .35 if step<30 else .15
-        for i in free:
-            point = values[i]
-            location, normal = surface(point)
-            if location is None:
-                continue
-            correction = location+normal*clearance-point
-            limit = medians[i]*.6
-            if limit and correction.length>limit:
-                correction.length = limit
-            linked = neighbors[i]
-            if linked:
-                average = sum((values[j] for j in linked), Vector())/len(linked)
-                rest = sum((initial[j] for j in linked), Vector())/len(linked)-initial[i]
-                relax = average-point-rest
-                relax -= normal*normal.dot(relax)
-                correction += relax*weight
-            for factor in (1.,.5,.25):
-                candidate = point+correction*factor
-                if loose(i,candidate,values):
-                    values[i]=candidate
-                    break
-    # Final pass: nothing may stay inside the surface.
-    for i in free:
-        location, normal = surface(values[i])
-        if location is not None and (values[i]-location).dot(normal)<clearance*.5:
-            candidate = location+normal*clearance
-            if loose(i,candidate,values):
-                values[i] = candidate
-    contacts = 0
-    for _,point in contact_samples(values,faces):
-        location,normal,_,_=tree.find_nearest(point)
-        if location is not None and (point-location).dot(-normal if flip else normal)<-clearance*.5:
-            contacts += 1
-    return values,contacts
-
 
 def body_basis(body, mesh, coords, attr):
     fallback = body.matrix_world.to_quaternion().to_matrix()
@@ -1271,35 +701,7 @@ def auto_face_rims(rig, triangles, coords, mesh, body, initial, clearance, whole
     return anchors
 
 
-def auto_face_anchors(rig, tree, triangles, coords):
-    """Line the template's eye and mouth loops up with the rig's eye and lip bones."""
-    eyes={side:_face_bone(rig,('eye',),side) for side in ('L','R')}
-    upper=_face_bone(rig,('upper','lip'))
-    lower=_face_bone(rig,('lower','lip'))
-    if not all(eyes.values()):
-        return []
-    ids={i for t in triangles for i in t}
-    center=sum((coords[i] for i in ids),Vector())/len(ids)
-    front=(eyes['L']+eyes['R'])*.5-center
-    front.z=0
-    if front.length_squared<1e-12:
-        return []
-    front.normalize()
-    def surface(point):
-        hit=tree.ray_cast(point,front)[0]
-        return hit if hit is not None else tree.find_nearest(point)[0]
-    anchors=[]
-    for key,point in (('EYE_L',eyes['L']),('EYE_R',eyes['R']),('UPPER_LIP',upper),('LOWER_LIP',lower)):
-        if point is None:
-            continue
-        target=surface(point)
-        if target is not None:
-            loop=(HEAD_GUIDES|FACE_GUIDES)[key][1]
-            anchors.append((list(loop),target))
-    return anchors
-
-
-def build_preview(context, whole=False, transient=False, use_helpers=True):
+def build_preview(context, transient=False, use_helpers=True):
     scene=context.scene;body=cage_body(scene);rig=scene.rbc_armature
     if not body:raise ValueError('Choose the body mesh in Caging')
     if body.mode=='EDIT':body.update_from_editmode()
@@ -1308,13 +710,12 @@ def build_preview(context, whole=False, transient=False, use_helpers=True):
     try:
         context.view_layer.update()
         dg=context.evaluated_depsgraph_get();mesh=bpy.data.meshes.new_from_object(body.evaluated_get(dg),preserve_all_data_layers=True,depsgraph=dg)
-        attr=(cage_regions(body,mesh,rig) if not scene.get('_rbx_cage_painted_regions') else None) or mesh.attributes.get(a.REGION)
+        attr=cage_regions(body,mesh,rig) or mesh.attributes.get(a.REGION)
         split_part=next((part for part in a.PARTS if body.name.casefold()==(part+'_Geo').casefold()),None)
         if not split_part and (not attr or len(attr.data)!=len(mesh.polygons)):
             raise ValueError('Assign body regions in Export Avatar, or choose a named body part such as Head_Geo')
         mesh.calc_loop_triangles();coords=[body.matrix_world@v.co for v in mesh.vertices]
-        selected=[split_part] if split_part else list(a.PARTS) if whole or scene.rbx_cage_part=='ALL' else [scene.rbx_cage_part]
-        viewport_anchors=edited_anchors(scene,body)
+        selected=[split_part] if split_part else list(a.PARTS)
         from .cage_helpers import helper_anchors
         helper_targets={} if use_helpers is False else helper_anchors(scene,body)
         template=templates();basis=body_basis(body,mesh,coords,attr);height=max(p.z for p in coords)-min(p.z for p in coords);clearance=height*scene.rbx_cage_clearance
@@ -1329,35 +730,22 @@ def build_preview(context, whole=False, transient=False, use_helpers=True):
             source_points=[Vector(v) for v in source['vertices']]
             target_points=[coords[i] for i in indices]
             initial=oriented_fit(part,source_points,target_points,basis)
-            guides=[g for g in body_guides(scene,body) if g.part==part and all(i<len(initial) for i in guide_indices(g))]
             anchors={}
-            automatic=[]
-            for ids,target in [(guide_indices(g),body.matrix_world@Vector(g.target)) for g in guides]+automatic+viewport_anchors.get(part,[]):
-                centroid=sum((initial[i] for i in ids),Vector())/len(ids)
-                for i in ids:
-                    movement=target-centroid
-                    if len(ids)>1:
-                        limit=max((point-centroid).length for point in initial)*.25
-                        if movement.length>limit:movement.length=limit
-                    anchors[i]=initial[i]+movement
             pinned=helper_targets.get(part)
             if pinned is not None:
                 # Helpers decide this part: pin their template points, skip automatic placement.
                 anchors.update(pinned)
-            elif rig and part=='Head' and not guides:
+            elif rig and part=='Head':
                 anchors.update(auto_face_rims(rig,triangles,coords,mesh,body,initial,clearance,whole_part))
-            if pinned is None and rig and part in ('LeftHand','RightHand') and not guides:
+            if pinned is None and rig and part in ('LeftHand','RightHand'):
                 anchors.update(auto_hand_anchors(rig,part,tree,clearance))
-            if scene.get('_rbx_cage_legacy_fit'):
-                projected,contacts=fit_surface(initial,source['faces'],tree,clearance,anchors,body.matrix_world.determinant()<0)
-            else:
-                from .cage_shrink import conform_fit
-                ids=sorted(indices)
-                normal_matrix=body.matrix_world.to_3x3().inverted_safe().transposed()
-                normals=[(normal_matrix@mesh.vertices[i].normal).normalized() for i in ids]
-                if body.matrix_world.determinant()<0:normals=[-n for n in normals]
-                projected=conform_fit(initial,source['faces'],[coords[i] for i in ids],normals,clearance,anchors,surface=tree,flip=body.matrix_world.determinant()<0,hug=scene.rbx_cage_hug if helper_targets else 1.,anchor_weight=1e4 if pinned is not None else 20.,free=head_ears(source['vertices']) if part=='Head' else (),lift_rounds=4 if part.endswith('Hand') else 1)
-                contacts=0
+            from .cage_shrink import conform_fit
+            ids=sorted(indices)
+            normal_matrix=body.matrix_world.to_3x3().inverted_safe().transposed()
+            normals=[(normal_matrix@mesh.vertices[i].normal).normalized() for i in ids]
+            if body.matrix_world.determinant()<0:normals=[-n for n in normals]
+            projected=conform_fit(initial,source['faces'],[coords[i] for i in ids],normals,clearance,anchors,surface=tree,flip=body.matrix_world.determinant()<0,hug=scene.rbx_cage_hug if helper_targets else 1.,anchor_weight=1e4 if pinned is not None else 20.,free=head_ears(source['vertices']) if part=='Head' else (),lift_rounds=4 if part.endswith('Hand') else 1)
+            contacts=0
             vertices=[];groups=[]
             for point in projected:
                 location,normal,index,distance=tree.find_nearest(point)
@@ -1402,43 +790,8 @@ def build_preview(context, whole=False, transient=False, use_helpers=True):
         if mesh and not mesh.users:bpy.data.meshes.remove(mesh)
         context.view_layer.update()
 
-class RBXSUITE_PG_cage_guide(bpy.types.PropertyGroup):
-    body:PointerProperty(type=bpy.types.Object)
-    part:StringProperty();vertex:IntProperty();target:FloatVectorProperty(size=3);indices:StringProperty();landmark:StringProperty()
 class RBXSUITE_PG_cage_backup(bpy.types.PropertyGroup):
     target:PointerProperty(type=bpy.types.Object);mesh:PointerProperty(type=bpy.types.Mesh);parent:PointerProperty(type=bpy.types.Object);state:StringProperty();created:BoolProperty()
-class RBXSUITE_UL_cage_guides(bpy.types.UIList):
-    def draw_item(self,context,layout,data,item,icon,active_data,active_propname,index):layout.label(text=GUIDE_LABELS[item.landmark]+' Ã‚Â· '+item.part if item.landmark in GUIDE_LABELS else item.part+' Ã‚Â· vertex '+str(item.vertex),icon='EMPTY_AXIS')
-
-class RBXSUITE_OT_cage_guide(bpy.types.Operator):
-    bl_idname='rbx_suite.cage_guide';bl_label='Add Guide at 3D Cursor';bl_options={'REGISTER','UNDO'}
-    action:EnumProperty(items=[('ADD','Add',''),('REMOVE','Remove',''),('UPDATE','Update',''),('LANDMARK','Landmark','')],default='ADD')
-    def execute(self,context):
-        s=context.scene
-        if self.action=='REMOVE':
-            if 0<=s.rbx_cage_guide_index<len(s.rbx_cage_guides):s.rbx_cage_guides.remove(s.rbx_cage_guide_index)
-            return {'FINISHED'}
-        body=cage_body(s)
-        if not body:return {'CANCELLED'}
-        if self.action=='LANDMARK':
-            set_landmark(s,body,s.rbx_cage_landmark,s.cursor.location)
-            return {'FINISHED'}
-        if self.action=='UPDATE':
-            if not 0<=s.rbx_cage_guide_index<len(s.rbx_cage_guides):return {'CANCELLED'}
-            guide=s.rbx_cage_guides[s.rbx_cage_guide_index]
-        else:
-            obj=context.edit_object
-            if not obj or not obj.get('_rbx_cage_preview'):
-                self.report({'ERROR'},'Select one cage-preview vertex in Edit Mode, then put the 3D Cursor on its intended body point');return {'CANCELLED'}
-            bm=bmesh.from_edit_mesh(obj.data);bm.verts.ensure_lookup_table();selected=[v for v in bm.verts if v.select]
-            if len(selected)!=1:self.report({'ERROR'},'Select exactly one cage vertex');return {'CANCELLED'}
-            guide=next((g for g in s.rbx_cage_guides if g.part==obj['rbx_cage_part'] and g.vertex==selected[0].index),None)
-            if guide is None:guide=s.rbx_cage_guides.add()
-            guide.part=obj['rbx_cage_part'];guide.vertex=selected[0].index;s.rbx_cage_guide_index=list(s.rbx_cage_guides).index(guide)
-        body=guide.body or body
-        guide.body=body
-        guide.target=body.matrix_world.inverted_safe()@s.cursor.location
-        return {'FINISHED'}
 
 class RBXSUITE_OT_cage_body(bpy.types.Operator):
     bl_idname = 'rbx_suite.cage_body'
@@ -1451,106 +804,6 @@ class RBXSUITE_OT_cage_body(bpy.types.Operator):
 
     def execute(self, context):
         context.scene.rbx_cage_body = context.object
-        return {'FINISHED'}
-
-
-class RBXSUITE_OT_cage_place(bpy.types.Operator):
-    bl_idname = 'rbx_suite.cage_place'
-    bl_label = 'Place Marker'
-    bl_description = 'Click the selected body mesh to place this landmark'
-    bl_options = {'UNDO'}
-
-    def invoke(self, context, event):
-        body = cage_body(context.scene)
-        if not body or body.type != 'MESH' or not context.area or context.area.type != 'VIEW_3D':
-            return {'CANCELLED'}
-        self.body = body
-        self.area = context.area
-        self.region = next(r for r in self.area.regions if r.type == 'WINDOW')
-        self.rv3d = context.space_data.region_3d
-        self.key = context.scene.rbx_cage_landmark
-        self.area.header_text_set(f'Click the body to place {GUIDE_LABELS[self.key]}  Ã‚Â·  Esc to cancel')
-        context.window.cursor_modal_set('CROSSHAIR')
-        context.window_manager.modal_handler_add(self)
-        return {'RUNNING_MODAL'}
-
-    def finish(self, context):
-        self.area.header_text_set(None)
-        self.area.tag_redraw()
-        context.window.cursor_modal_restore()
-
-    def modal(self, context, event):
-        if event.type in {'ESC', 'RIGHTMOUSE'} and event.value == 'PRESS':
-            self.finish(context)
-            return {'CANCELLED'}
-        if event.type != 'LEFTMOUSE' or event.value != 'PRESS':
-            return {'PASS_THROUGH'}
-        from bpy_extras.view3d_utils import region_2d_to_origin_3d, region_2d_to_vector_3d
-        pos = (event.mouse_x-self.region.x, event.mouse_y-self.region.y)
-        if not (0 <= pos[0] < self.region.width and 0 <= pos[1] < self.region.height):
-            return {'RUNNING_MODAL'}
-        body = self.body.evaluated_get(context.evaluated_depsgraph_get())
-        inverse = body.matrix_world.inverted_safe()
-        origin = inverse @ region_2d_to_origin_3d(self.region, self.rv3d, pos, clamp=10000)
-        direction = inverse.to_3x3() @ region_2d_to_vector_3d(self.region, self.rv3d, pos)
-        hit, point, _, _ = body.ray_cast(origin, direction.normalized())
-        if not hit:
-            return {'RUNNING_MODAL'}
-        scene = context.scene
-        set_landmark(scene, self.body, self.key, body.matrix_world @ point)
-        if self.key in GUIDE_ORDER:
-            completed = {g.landmark for g in body_guides(scene, self.body)}
-            remaining = GUIDE_ORDER[GUIDE_ORDER.index(self.key)+1:]
-            scene.rbx_cage_landmark = next((key for key in remaining if key not in completed), self.key)
-        self.finish(context)
-        return {'FINISHED'}
-
-
-class RBXSUITE_OT_cage_edit_guides(bpy.types.Operator):
-    bl_idname='rbx_suite.cage_edit_guides'
-    bl_label='Edit Guides'
-    bl_description='Adjust eyelid and lip guides and the contour rings around body joints'
-    bl_options={'UNDO'}
-
-    def execute(self,context):
-        body=cage_body(context.scene)
-        if not body:return {'CANCELLED'}
-        if context.object and context.object.mode!='OBJECT':bpy.ops.object.mode_set(mode='OBJECT')
-        try:
-            obj=guide_mesh(context.scene,body)
-            if obj and obj.get('_rbx_guide_version',0)<3:
-                previous=obj
-                obj=create_guide_mesh(context,body)
-                saved=json.loads(previous['_rbx_guide_mapping'])
-                rest=json.loads(previous['_rbx_guide_rest'])
-                def signature(groups):
-                    return tuple(sorted((part,tuple(ids)) for part,ids in groups))
-                edits={signature(groups):vertex.co.copy() for groups,vertex,original in zip(saved,previous.data.vertices,rest)
-                       if (vertex.co-Vector(original)).length_squared>1e-12}
-                for groups,vertex in zip(json.loads(obj['_rbx_guide_mapping']),obj.data.vertices):
-                    point=edits.get(signature(groups))
-                    if point is not None:vertex.co=point
-                detail = json.loads(obj['_rbx_guide_detail'])
-                retained = []
-                for i,groups in enumerate(detail['mapping']):
-                    point = edits.get(signature(groups))
-                    if point is not None:
-                        detail['points'][i] = list(point)
-                        retained.append(i)
-                detail['retained'] = retained
-                obj['_rbx_guide_detail'] = json.dumps(detail)
-                obj['_rbx_guide_rest'] = json.dumps([list(v.co) for v in obj.data.vertices])
-                delete_mesh_object(previous)
-            elif not obj:
-                obj=create_guide_mesh(context,body)
-        except ValueError as exc:
-            self.report({'ERROR'},str(exc));return {'CANCELLED'}
-        bpy.ops.object.select_all(action='DESELECT')
-        obj.hide_set(False)
-        obj.select_set(True)
-        context.view_layer.objects.active=obj
-        context.scene.tool_settings.mesh_select_mode=(True,False,False)
-        bpy.ops.object.mode_set(mode='EDIT')
         return {'FINISHED'}
 
 
@@ -1623,13 +876,11 @@ class RBXSUITE_OT_cage_fit(bpy.types.Operator):
     bl_idname='rbx_suite.cage_fit';bl_label='Fit Cage';bl_options={'REGISTER','UNDO'}
     def execute(self,context):
         try:
-            parts=build_preview(context,whole=True)
+            parts=build_preview(context)
             wire=join_preview(context,parts)
             wire['_rbx_fit_body'] = cage_body(context.scene)
             result=applied_wire(context.scene)
             if result:result.hide_set(True)
-            guides=guide_mesh(context.scene,cage_body(context.scene))
-            if guides:guides.hide_set(True)
             bpy.ops.object.select_all(action='DESELECT')
             wire.select_set(True)
             context.view_layer.objects.active=wire
@@ -1801,7 +1052,7 @@ class RBXSUITE_OT_cage_add_helpers(bpy.types.Operator):
         if context.object and context.object.mode!='OBJECT':bpy.ops.object.mode_set(mode='OBJECT')
         parts=[]
         try:
-            parts=build_preview(context,whole=True,transient=True,use_helpers=False)
+            parts=build_preview(context,transient=True,use_helpers=False)
             context.view_layer.update()
             graph=context.evaluated_depsgraph_get()
             fitted={}
@@ -1884,66 +1135,16 @@ class RBXSUITE_PT_caging(bpy.types.Panel):
             layout.operator('rbx_suite.cage_restore',icon='LOOP_BACK')
 
 
-_handle=None
-def draw_guides():
-    context=bpy.context;s=context.scene
-    if context.edit_object and context.edit_object.get('_rbx_cage_guides_mesh'):return
-    if not getattr(s,'rbx_cage_guides',None) or not context.region_data or fitted_wire(s):return
-    body=cage_body(s)
-    if not body:return
-    objects={o['rbx_cage_part']:o for o in previews(s)}
-    if not objects and body!=context.active_object:return
-    import gpu,blf,math
-    from gpu_extras.batch import batch_for_shader
-    from bpy_extras.view3d_utils import location_3d_to_region_2d
-    shader=gpu.shader.from_builtin('UNIFORM_COLOR');gpu.state.blend_set('ALPHA');gpu.state.depth_test_set('NONE')
-    try:
-        dg=context.evaluated_depsgraph_get()
-        seen=set()
-        for g in body_guides(s,body):
-            obj=objects.get(g.part)
-            ids=guide_indices(g)
-            target=body.matrix_world@Vector(g.target)
-            target_2d=location_3d_to_region_2d(context.region,context.region_data,target)
-            if target_2d is None:continue
-            markers=[]
-            if not g.landmark or g.landmark not in seen:
-                markers.append((target_2d,(.2,1,.9,1)))
-                seen.add(g.landmark)
-                if g.landmark in GUIDE_LABELS:
-                    blf.position(0,target_2d.x+10,target_2d.y+5,0);blf.size(0,12)
-                    blf.color(0,.6,1,.9,1);blf.draw(0,GUIDE_LABELS[g.landmark])
-            if obj and all(i<len(obj.data.vertices) for i in ids):
-                evaluated=obj.evaluated_get(dg)
-                source=evaluated.matrix_world@(sum((evaluated.data.vertices[i].co for i in ids),Vector())/len(ids))
-                source_2d=location_3d_to_region_2d(context.region,context.region_data,source)
-                if source_2d is not None:
-                    shader.bind();shader.uniform_float('color',(.4,.8,1,.8))
-                    batch_for_shader(shader,'LINES',{'pos':[(p.x,p.y,0) for p in (source_2d,target_2d)]}).draw(shader)
-                    markers.append((source_2d,(1,.55,.12,1)))
-            for point,colour in markers:
-                shader.bind()
-                circle=[(point.x+7*math.cos(i*math.tau/24),point.y+7*math.sin(i*math.tau/24),0) for i in range(25)]
-                shader.uniform_float('color',colour);batch_for_shader(shader,'LINE_STRIP',{'pos':circle}).draw(shader)
-    finally:gpu.state.blend_set('NONE');gpu.state.depth_test_set('LESS_EQUAL')
-
 from .cage_contours import RBXSUITE_OT_cage_stroke
 
-CLASSES=(RBXSUITE_OT_cage_add_helpers,RBXSUITE_OT_cage_remove_helpers,RBXSUITE_OT_edit_cage_edges,RBXSUITE_OT_cage_sculpt,RBXSUITE_OT_cage_displace,RBXSUITE_OT_cage_stroke,RBXSUITE_PG_cage_guide,RBXSUITE_PG_cage_backup,RBXSUITE_UL_cage_guides,RBXSUITE_OT_cage_guide,RBXSUITE_OT_cage_body,RBXSUITE_OT_cage_place,RBXSUITE_OT_cage_fit,RBXSUITE_OT_cage_discard,RBXSUITE_OT_cage_apply,RBXSUITE_OT_cage_restore,RBXSUITE_PT_caging)
+CLASSES=(RBXSUITE_OT_cage_add_helpers,RBXSUITE_OT_cage_remove_helpers,RBXSUITE_OT_edit_cage_edges,RBXSUITE_OT_cage_sculpt,RBXSUITE_OT_cage_displace,RBXSUITE_OT_cage_stroke,RBXSUITE_PG_cage_backup,RBXSUITE_OT_cage_body,RBXSUITE_OT_cage_fit,RBXSUITE_OT_cage_discard,RBXSUITE_OT_cage_apply,RBXSUITE_OT_cage_restore,RBXSUITE_PT_caging)
 def register():
     from . import cage_drag, cage_helpers
     cage_drag.register()
     cage_helpers.register()
-    global _handle
     for cls in CLASSES:bpy.utils.register_class(cls)
-    bpy.types.Scene.rbx_cage_guides=CollectionProperty(type=RBXSUITE_PG_cage_guide);bpy.types.Scene.rbx_cage_guide_index=IntProperty(default=0,min=0)
     bpy.types.Scene.rbx_cage_backups=CollectionProperty(type=RBXSUITE_PG_cage_backup)
     bpy.types.Scene.rbx_cage_body=PointerProperty(type=bpy.types.Object,poll=lambda self,obj:obj.type=='MESH')
-    bpy.types.Scene.rbx_cage_landmark=EnumProperty(items=[(key,label,'') for key,label in GUIDE_LABELS.items()],default='EYE_L')
-    bpy.types.Scene.rbx_cage_guide_mirror=BoolProperty(default=True)
-    bpy.types.Scene.rbx_cage_part=EnumProperty(items=[('ALL','All Parts','')]+[(n,n,'') for n in a.PARTS],default='ALL')
-    if not bpy.app.background:
-        _handle=bpy.types.SpaceView3D.draw_handler_add(draw_guides,(),'WINDOW','POST_PIXEL')
     bpy.types.Scene.rbx_cage_helper_mirror=BoolProperty(name='Mirror Helpers',description='Moving a left or right helper moves its partner on the other side',default=True)
     bpy.types.Scene.rbx_cage_hug=FloatProperty(name='Hug Surface',description='How closely the cage follows the body between helpers. 0 keeps the template shape, 1 hugs the body',default=1.,min=0,max=1)
     bpy.types.Scene.rbx_cage_clearance=FloatProperty(name='Clearance',description='Surface offset as a fraction of body height',default=.002,min=0,max=.02,precision=4)
@@ -1951,11 +1152,9 @@ def unregister():
     from . import cage_drag, cage_helpers
     cage_drag.unregister()
     cage_helpers.unregister()
-    global _handle
-    if _handle is not None:bpy.types.SpaceView3D.draw_handler_remove(_handle,'WINDOW');_handle=None
     if hasattr(bpy.data,'scenes'):
         for scene in bpy.data.scenes:discard(scene)
-    for name in ('rbx_cage_body','rbx_cage_guides','rbx_cage_guide_index','rbx_cage_backups','rbx_cage_part','rbx_cage_clearance','rbx_cage_landmark','rbx_cage_guide_mirror','rbx_cage_helper_mirror','rbx_cage_hug'):
+    for name in ('rbx_cage_body','rbx_cage_backups','rbx_cage_clearance','rbx_cage_helper_mirror','rbx_cage_hug'):
         if hasattr(bpy.types.Scene,name):delattr(bpy.types.Scene,name)
     for cls in reversed(CLASSES):
         if getattr(cls,'is_registered',False):bpy.utils.unregister_class(cls)

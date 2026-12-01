@@ -116,7 +116,7 @@ class RBC_OT_bake_follow(bpy.types.Operator):
                        for i in range(4) for j in range(4))>1e-4 for p in bones):
                 raise ValueError('This control constraint setup cannot preserve the pose when baking follow')
             # A private action copy keeps linked rigs and saved actions unaffected.
-            created=action.copy() if action else bpy.data.actions.new(rig.name+' Â· Follow Bake')
+            created=action.copy() if action else bpy.data.actions.new(rig.name+' · Follow Bake')
             animation.action=created
             if slot:
                 animation.action_slot=next(s for s in created.slots if s.identifier==slot.identifier)

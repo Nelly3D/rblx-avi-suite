@@ -819,11 +819,6 @@ class VIEW3D_PT_roblox_facs(bpy.types.Panel):
         marker_row.operator('rbx_suite.toggle_pose_markers',depress=bool(action and action.get('_rbx_owned_pose_markers')))
 
 
-def root_button_label(obj):
-    value = obj.get('RootFaceJoint') if obj else None
-    return 'Update' if isinstance(value, str) and value.strip() else 'Set'
-
-
 class VIEW3D_PT_roblox_facs_poses(bpy.types.Panel):
     bl_label = ""
     bl_idname = "VIEW3D_PT_roblox_facs_poses"

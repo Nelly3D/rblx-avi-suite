@@ -456,10 +456,6 @@ class RBC_OT_finish_shape(bpy.types.Operator):
         scene.rbc_edit_rig=None;scene.rbc_edit_shape=None;scene.rbc_edit_bone=''
         return {'FINISHED'}
 
-def draw_panel(layout,context):
-    from .v3 import draw_panel_v3
-    return draw_panel_v3(layout,context)
-
 CLASSES=(RBC_OT_toggle,RBC_OT_assign,RBC_OT_visibility,RBC_OT_isolate,RBC_OT_remove,RBC_OT_edit_shape,RBC_OT_finish_shape)
 def register():
     for cls in CLASSES:bpy.utils.register_class(cls)

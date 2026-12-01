@@ -206,12 +206,6 @@ class RBXSUITE_OT_attachment_pick(bpy.types.Operator):
 class RBXSUITE_PG_catalog(bpy.types.PropertyGroup):
     asset_id:StringProperty();attachment:StringProperty();gear:BoolProperty(default=False);root:PointerProperty(type=bpy.types.Object)
     scale:FloatProperty(default=1,options={'HIDDEN'}) # legacy storage, ignored by native-size previews
-class RBXSUITE_UL_catalog(bpy.types.UIList):
-    def draw_item(self,context,layout,data,item,icon,active_data,active_propname,index):layout.label(text=item.name,icon='ASSET_MANAGER')
-    def filter_items(self,context,data,propname):
-        from .attachment_setup import allowed_names
-        allowed=allowed_names(context.scene)
-        return [self.bitflag_filter_item if any(compatible(item,point) for point in allowed) else 0 for item in getattr(data,propname)],[]
 
 SEEDS=[('Classic ROBLOX Fedora','1029025','Hat_Att'),('ROBLOX Girl Hair','48474294','Hair_Att'),('Crimson Winter Scarf','99860652','Neck_Att'),('Totally Loaded Backpack','501965064','BodyBack_Att'),('Spider Shoulder Friend','64485985','LeftCollar_Att'),('Snake Eyes','19380685','FaceFront_Att')]
 def cache_dir():return Path(bpy.utils.user_resource('DATAFILES',path='roblox_avatar_suite/catalog',create=True))
@@ -820,7 +814,7 @@ def set_key(self,value):
     global _api_key
     _api_key=value
 
-CLASSES=(RBXSUITE_OT_attachments_setup,RBXSUITE_OT_attachment_pick,RBXSUITE_PG_catalog,RBXSUITE_UL_catalog,RBXSUITE_OT_catalog,RBXSUITE_OT_add_catalog_items,RBXSUITE_OT_catalog_results,RBXSUITE_OT_manage_catalog,RBXSUITE_OT_remove_catalog_item,RBXSUITE_PT_attachments)
+CLASSES=(RBXSUITE_OT_attachments_setup,RBXSUITE_OT_attachment_pick,RBXSUITE_PG_catalog,RBXSUITE_OT_catalog,RBXSUITE_OT_add_catalog_items,RBXSUITE_OT_catalog_results,RBXSUITE_OT_manage_catalog,RBXSUITE_OT_remove_catalog_item,RBXSUITE_PT_attachments)
 def register():
     global _handle,_front_handle
     for cls in CLASSES:bpy.utils.register_class(cls)
