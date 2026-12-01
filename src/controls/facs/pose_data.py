@@ -53,11 +53,6 @@ def enabled_definitions(body, scene):
             if key not in expression_keys or name not in disabled}
 
 
-def markers_enabled(scene):
-    settings = getattr(scene, 'roblox_facs_settings', None)
-    return bool(settings and settings.create_markers)
-
-
 def synchronize(obj, scene, poses, frames=None):
     from ...facs_workflow import store
     obj=store(obj,scene)

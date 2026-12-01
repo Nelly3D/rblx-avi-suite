@@ -236,11 +236,6 @@ class RBC_UL_map(bpy.types.UIList):
     def filter_items(self,context,data,propname):
         return [self.bitflag_filter_item if matches(r,data.map_filter) and self.filter_name.casefold() in r.bone.casefold() else 0 for r in data.rows],[]
 
-def tab_button(layout,s,key,label):
-    row=layout.row(align=True)
-    op=row.operator('rbc.map_tab',text=label,depress=s.map_filter==key);op.region=key
-    op=row.operator('rbc.map_tab',text='',icon='RESTRICT_SELECT_OFF');op.region=key;op.select=True
-
 def draw_panel(layout,context):
     from . import selected_rig
     from .v3 import draw_generated
@@ -306,14 +301,6 @@ def finish_shapes(obj,data,scale):
             if collection:
                 for bone in collection.bones:
                     driver(obj.pose.bones[bone.name],'hide',obj,ctl('Master'),limb,'v < 0.0001' if mode=='IK' else 'v > 0.9999')
-
-def initial_mapping():
-    if not hasattr(bpy.types.Object,'rbc_settings'):return None
-    obj=bpy.context.view_layer.objects.active
-    if obj and obj.type=='ARMATURE' and not obj.get('rbc_manifest') and not obj.rbc_settings.map_initialized:
-        try:ensure_mapping(obj)
-        except Exception as exc:print('Avatar mapping:',exc)
-    return .4
 
 CLASSES=(RBC_OT_tab,RBC_OT_pick,RBC_OT_role,RBC_OT_unassign,RBC_UL_map)
 _facs_owned=False

@@ -360,18 +360,8 @@ class RBC_OT_select_excess_weights(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class RBC_PT_facs_generate(bpy.types.Panel):
-    bl_idname='RBC_PT_facs_generate';bl_label='Generate Facial Poses'
-    bl_space_type='VIEW_3D';bl_region_type='UI';bl_category='Roblox Avatar Bundle Tool'
-    def draw(self,context):
-        self.layout.operator_context='INVOKE_DEFAULT'
-        self.layout.operator('rbc.generate_facs',icon='ACTION')
-
-
-CLASSES=(RBC_OT_facs_generate,RBC_OT_select_excess_weights,RBC_PT_facs_generate)
+CLASSES=(RBC_OT_facs_generate,RBC_OT_select_excess_weights)
 def register():
-    from . import transforms
-    transforms.register()
     from . import RBC_Settings
     RBC_Settings.facs_strength=FloatProperty(name='Pose Strength',description='Scale all generated facial movements and rotations; affects newly generated pose keys',default=1,min=.1,max=2)
     RBC_Settings.facs_jaw_angle=FloatProperty(name='Jaw Angle',description='JawDrop rotation in degrees before Pose Strength is applied',default=25,min=0,max=60)
@@ -379,8 +369,6 @@ def register():
     bpy.types.Object.rbc_facs_body=PointerProperty(type=bpy.types.Object,poll=lambda self,o:o.type=='MESH')
     for cls in CLASSES:bpy.utils.register_class(cls)
 def unregister():
-    from . import transforms
-    transforms.unregister()
     from . import RBC_Settings
     for cls in reversed(CLASSES):bpy.utils.unregister_class(cls)
     del bpy.types.Object.rbc_facs_body

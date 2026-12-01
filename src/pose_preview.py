@@ -439,11 +439,6 @@ def seek_clip(position):
     apply_clip_position(state)
 
 
-def scrub_clip(scene,context):
-    if _state and _state['scene']==scene and 'clip' in _state and not _state.get('syncing'):
-        seek_clip(scene.rbx_check_face_position*.01*_state['clip'][1])
-
-
 class RBXSUITE_PG_face_influence(bpy.types.PropertyGroup):
     weight:FloatProperty()
     missing:BoolProperty()

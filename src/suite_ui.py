@@ -108,22 +108,8 @@ def prepare_export_metadata(body,parts,clones):
 
 _counts={}
 
-def pretty(name):return re.sub(r'(?<!^)(?=[A-Z])',' ',name)
-
 def choose_region(self,context):
     if hasattr(self,'rbx_avatar_part'):self.rbx_avatar_part=str(self.rbx_region_index+1)
-
-class RBXSUITE_PG_region(bpy.types.PropertyGroup):
-    number:bpy.props.IntProperty()
-
-class RBXSUITE_UL_regions(bpy.types.UIList):
-    def draw_item(self,context,layout,data,item,icon,active_data,active_propname,index):
-        from . import avatar_parts as a
-        body=context.scene.rbx_avatar_source;values=_counts.get(body.as_pointer() if body else 0,[0]*16)
-        n=values[item.number];row=layout.row(align=True)
-        row.template_node_socket(color=a.colour(item.number))
-        row.label(text=pretty(a.PARTS[item.number-1]),icon='CHECKMARK' if n else 'RADIOBUT_OFF')
-        row.label(text=(str(n)+' faces') if n else 'Empty')
 
 class RBXSUITE_OT_active(bpy.types.Operator):
     bl_idname='rbx_suite.use_active';bl_label='Use Active Object';bl_options={'REGISTER','UNDO'}
@@ -395,54 +381,25 @@ def unregister_marker_menu():
         del bpy.types.Action.rbx_show_facs_markers
 
 
-class RBXSUITE_OT_toggle_pose_markers(bpy.types.Operator):
-    bl_idname='rbx_suite.toggle_pose_markers'
-    bl_label='Show Roblox FACS Markers'
-    bl_description="Add or remove FACS labels on the rig's current Action"
-    bl_options={'INTERNAL'}
-
-    def execute(self,context):
-        from .controls.facs import pose_data
-        action=pose_data.current_action(context.scene)
-        error=set_facs_markers(context,not bool(action and action.get('_rbx_owned_pose_markers')))
-        if error:
-            self.report({'WARNING'},error)
-            return {'CANCELLED'}
-        return {'FINISHED'}
-
-
 from .prepared_avatar import RBXSUITE_OT_prepare_export
 
-CLASSES=(RBXSUITE_OT_toggle_pose_markers,RBXSUITE_OT_prepare_export,RBXSUITE_OT_find_face_root,RBXSUITE_OT_rest_pose,RBXSUITE_PG_region,RBXSUITE_UL_regions,RBXSUITE_OT_active,RBXSUITE_OT_edit_body,RBXSUITE_OT_assign_next,RBXSUITE_OT_rig_view,RBXSUITE_OT_next,RBXSUITE_PT_main,RBXSUITE_PT_rig,RBXSUITE_PT_face)
-
-def configure_panels():
-    from . import avatar_parts,selection,controls
-    from .controls import facs_generate,facs
-    hidden=[avatar_parts.RBXAVATAR_PT_tools,controls.RBC_PT_main,facs_generate.RBC_PT_facs_generate,facs.VIEW3D_PT_roblox_facs,facs.VIEW3D_PT_roblox_facs_poses]
-    for cls in hidden:
-        cls.bl_category='Roblox';cls.bl_parent_id='';cls.poll=classmethod(lambda cls,context:False)
-    cls=selection.SBS_PT_panel;cls.bl_category='Roblox';cls.bl_parent_id='';cls.bl_label='Object Groups';cls.bl_order=4;cls.bl_options=set();cls.draw_header=lambda self,context:self.layout.label(text='',icon='OUTLINER_COLLECTION');cls.poll=classmethod(lambda cls,context:False)
+CLASSES=(RBXSUITE_OT_prepare_export,RBXSUITE_OT_find_face_root,RBXSUITE_OT_rest_pose,RBXSUITE_OT_active,RBXSUITE_OT_edit_body,RBXSUITE_OT_assign_next,RBXSUITE_OT_rig_view,RBXSUITE_OT_next,RBXSUITE_PT_main,RBXSUITE_PT_rig,RBXSUITE_PT_face)
 
 def regions_ready():
     if not hasattr(bpy.data,'scenes'):return .1
     for scene in bpy.data.scenes:
-        if not hasattr(scene,'rbx_regions'):return None
+        if not hasattr(scene,'rbx_region_index'):return None
         from .controls.facs.pose_data import migrate
         if hasattr(scene,'roblox_facs_settings'):
             migrate(scene)
         if scene.rbx_suite_uv not in {'KEEP','SINGLE'}:
             scene.rbx_suite_uv='KEEP'
-        if len(scene.rbx_regions)!=15:
-            scene.rbx_regions.clear()
-            for index in range(1,16):scene.rbx_regions.add().number=index
         if scene.rbc_armature and not scene.rbx_face_root_override:detect_face_root(scene)
         scene.rbx_region_index=max(0,min(14,int(getattr(scene,'rbx_avatar_part','1'))-1))
     return None
 
 @bpy.app.handlers.persistent
 def regions_loaded(*args):
-    from . import panel_preview
-    panel_preview.clear()
     regions_ready()
 
 def check_conflicts():
@@ -457,14 +414,12 @@ def header_icon(icon):
     return draw_header
 
 def register():
-    configure_panels()
     for cls,icon in ((RBXSUITE_PT_main,'EXPORT'),(RBXSUITE_PT_rig,'ARMATURE_DATA'),(RBXSUITE_PT_face,'ACTION')):
         cls.draw_header=header_icon(icon)
     for cls in CLASSES:bpy.utils.register_class(cls)
     bpy.types.Scene.rbx_export_active_uv=bpy.props.BoolProperty(name='Export Active UV',default=False,description='Export only the active body UV map; preserve cage UVs')
     bpy.types.Scene.rbx_export_current_body_pose=bpy.props.BoolProperty(name='Use Current Pose',default=False,description='Use the current frame body pose as the exported rest pose; preserve the facial rest pose and facial animation without changing the working avatar')
     bpy.types.Scene.rbx_export_force_keys=bpy.props.BoolProperty(name='Force Start / End Keys',default=False)
-    bpy.types.Scene.rbx_regions=bpy.props.CollectionProperty(type=RBXSUITE_PG_region)
     bpy.types.Scene.rbx_region_index=bpy.props.IntProperty(default=0,min=0,max=14,update=choose_region)
     bpy.types.Scene.rbx_suite_uv=EnumProperty(name='Body UVs',items=[
         ('KEEP','Keep UVs','Preserve UV maps and the original materials assigned to each body part',0,0),
@@ -488,14 +443,14 @@ def unregister():
     unregister_marker_menu()
     from . import pose_mirror
     pose_mirror.unregister()
-    from . import panel_preview,rigging_tools,pose_preview,lip_sync,custom_shapes,attachments,caging
+    from . import rigging_tools,pose_preview,lip_sync,custom_shapes,attachments,caging
     caging.unregister();attachments.unregister();custom_shapes.unregister();lip_sync.unregister();pose_preview.unregister();rigging_tools.unregister()
     if hasattr(bpy.types.Scene,'rbx_face_root_override'):del bpy.types.Scene.rbx_face_root_override
     from . import region_tools
     region_tools.unregister()
     if regions_loaded in bpy.app.handlers.load_post:bpy.app.handlers.load_post.remove(regions_loaded)
     if bpy.app.timers.is_registered(regions_ready):bpy.app.timers.unregister(regions_ready)
-    for name in ('rbx_regions','rbx_region_index','rbx_suite_uv','rbx_export_udim','rbx_cap_uv','rbx_export_caps','rbx_export_active_uv','rbx_export_force_keys','rbx_export_current_body_pose'):
+    for name in ('rbx_region_index','rbx_suite_uv','rbx_export_udim','rbx_cap_uv','rbx_export_caps','rbx_export_active_uv','rbx_export_force_keys','rbx_export_current_body_pose'):
         if hasattr(bpy.types.Scene,name):delattr(bpy.types.Scene,name)
     for cls in reversed(CLASSES):
         if getattr(cls,'is_registered',False):bpy.utils.unregister_class(cls)
@@ -513,7 +468,7 @@ def cleanup_owned_registration():
         handlers=getattr(bpy.app.handlers,name)
         for fn in list(handlers):
             if getattr(fn,'__module__','').startswith(__package__+'.'):handlers.remove(fn)
-    for owner,names in [(bpy.types.Scene,('rbc_armature','rbc_edit_shape','rbc_edit_rig','rbc_edit_bone','roblox_facs_settings','sbs_suffixes','sbs_suffix_index','rbx_suite_tab','rbx_suite_uv','rbx_regions','rbx_region_index','rbx_preview_part','rbx_preview_mode','rbx_preview_yaw','rbx_preview_pitch','rbx_preview_auto','rbx_assignment_mode','rbx_export_udim','rbx_cap_uv','rbx_export_caps')),(bpy.types.Object,('rbc_settings','rbc_facs_body')),(bpy.types.WindowManager,('roblox_facs_rows','roblox_facs_row_index'))]:
+    for owner,names in [(bpy.types.Scene,('rbc_armature','rbc_edit_shape','rbc_edit_rig','rbc_edit_bone','roblox_facs_settings','sbs_suffixes','sbs_suffix_index','rbx_suite_tab','rbx_suite_uv','rbx_region_index','rbx_assignment_mode','rbx_export_udim','rbx_cap_uv','rbx_export_caps')),(bpy.types.Object,('rbc_settings','rbc_facs_body')),(bpy.types.WindowManager,('roblox_facs_rows','roblox_facs_row_index'))]:
         for name in names:
             if hasattr(owner,name):delattr(owner,name)
     for _ in range(2):

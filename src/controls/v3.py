@@ -109,11 +109,6 @@ def selected_names(obj):
     return []
 
 
-def draw_panel_v3(layout,context):
-    from .v4 import draw_panel
-    return draw_panel(layout,context)
-
-
 def draw_generated(layout,context):
     from . import selected_rig,ctl
     from .v2 import limb_for

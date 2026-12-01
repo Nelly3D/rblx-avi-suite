@@ -1,9 +1,8 @@
-"""Export-only UV conversion and disk-backed UDIM image atlases."""
+"""Export-only UV conversion: keep UVs, or one UDIM tile image per body type."""
 import bpy,math,re
 from pathlib import Path
-import numpy as np
 
-class AtlasResources:
+class ExportResources:
     def __init__(self):self.materials=[];self.images=[];self.files=[]
     def close(self,failed=False):
         for material in self.materials:
@@ -30,23 +29,6 @@ def tile_path(image,tile):
     if '<UVTILE>' in path:return Path(path.replace('<UVTILE>',f'u{u}_v{v}'))
     base=Path(path)
     return base.with_name(re.sub(r'(?<!\d)1\d{3}(?!\d)',str(tile),base.name,count=1))
-
-def image_pixels(image,tile,resources,max_cell=2048):
-    if image.source=='TILED':
-        path=tile_path(image,1001+tile[0]+10*tile[1])
-        if not path.is_file():raise ValueError('Save/unpack the UDIM tiles to disk first. Missing: '+str(path))
-        if image.is_dirty:raise ValueError('Save painted UDIM changes before exporting: '+image.name)
-        loaded=bpy.data.images.load(str(path),check_existing=False);resources.images.append(loaded)
-        loaded.colorspace_settings.name=image.colorspace_settings.name
-    else:loaded=image
-    w,h=loaded.size
-    if not w or not h:raise ValueError('Image is unavailable: '+image.name)
-    if max(w,h)>max_cell:
-        if loaded==image:
-            loaded=image.copy();resources.images.append(loaded)
-        factor=max_cell/max(w,h);loaded.scale(max(1,int(w*factor)),max(1,int(h*factor)));w,h=loaded.size
-    pixels=np.empty(w*h*4,dtype=np.float32);loaded.pixels.foreach_get(pixels)
-    return pixels.reshape(h,w,4),w,h
 
 def used_nodes(material):
     """Only inspect the graph feeding the active material output."""
@@ -76,7 +58,7 @@ def upstream(socket,material,allow_mapping=True):
             animation=material.node_tree.animation_data
             if animation and (animation.action or animation.drivers or animation.nla_tracks):identity=False
             if not identity:
-                raise ValueError('Atlas cannot preserve transformed/animated Mapping node "'+node.name+'" in '+material.name+'. Bake its textures first.')
+                raise ValueError('UDIM Workflow cannot preserve transformed/animated Mapping node "'+node.name+'" in '+material.name+'. Bake its textures first.')
             socket=node.inputs['Vector'];continue
         return output
     return None
@@ -85,14 +67,14 @@ def prepare_material(material,parts,original):
     nodes=used_nodes(material)
     for node in nodes:
         if node.type in {'GROUP','TEX_NOISE','TEX_VORONOI','TEX_WAVE','TEX_BRICK','TEX_GRADIENT','TEX_CHECKER','TEX_ENVIRONMENT'}:
-            raise ValueError('Atlas requires baked image textures for node "'+node.name+'" in '+original.name)
+            raise ValueError('UDIM Workflow requires baked image textures for node "'+node.name+'" in '+original.name)
         if node.type!='TEX_IMAGE' or not node.image:continue
-        if node.projection!='FLAT':raise ValueError('Atlas requires flat UV image projection: '+original.name)
+        if node.projection!='FLAT':raise ValueError('UDIM Workflow requires flat UV image projection: '+original.name)
         vector=node.inputs['Vector']
         if vector.is_linked:
             resolved=upstream(vector,material)
             if resolved is None or not (resolved.node.type=='UVMAP' or resolved.node.type=='TEX_COORD' and resolved.name=='UV'):
-                raise ValueError('Atlas requires UV coordinates for image "'+node.name+'" in '+original.name)
+                raise ValueError('UDIM Workflow requires UV coordinates for image "'+node.name+'" in '+original.name)
             if resolved.node.type=='UVMAP' and any(resolved.node.uv_map not in ('',o.data.uv_layers.active.name) for o in parts if original in o.data.materials[:]):
                 raise ValueError('Image uses a different UV map: '+original.name)
             material.node_tree.links.new(resolved,vector)
@@ -123,7 +105,7 @@ def single_images(parts,filepath,resources):
             for poly in obj.data.polygons:
                 if not caps or not caps.data[poly.index].value:tiles.add(face_tile(obj.data,poly,uv))
         if len(tiles)!=1:
-            raise ValueError(kind+' uses multiple UV tiles. Single Image per Body Type needs one tile for each head/torso/limb; use Atlas for multi-tile parts.')
+            raise ValueError(kind+' uses multiple UV tiles. UDIM Workflow needs one tile for each head/torso/limb.')
         tile=next(iter(tiles));materials={m for obj in objects for m in obj.data.materials if m};copies={};images={}
         for original in materials:
             clone=original.copy();resources.materials.append(clone);copies[original]=clone
@@ -195,64 +177,4 @@ def convert(parts,mode,filepath,resources):
         retain_assigned_materials(parts)
         return
     colour_only_materials(parts,resources)
-    if mode=='SINGLE':return single_images(parts,filepath,resources)
-    tiles=set();faces=[]
-    for obj in parts:
-        mesh=obj.data;uv=mesh.uv_layers.active
-        if not uv:raise ValueError(obj.name+' has no active UV map.')
-        # Only the exported active map is converted; cages are never passed here.
-        for layer in list(mesh.uv_layers):
-            if layer!=uv:mesh.uv_layers.remove(layer)
-        mesh.uv_layers.active_index=0;uv.active_render=True
-        for poly in mesh.polygons:
-            tile=face_tile(mesh,poly,uv);tiles.add(tile);faces.append((mesh,poly.index,tile))
-    tiles=sorted(tiles,key=lambda t:(t[1],t[0]));side=math.ceil(math.sqrt(len(tiles)))
-    cells={t:(i%side,i//side) for i,t in enumerate(tiles)}
-    if mode=='ATLAS':
-        folder=Path(filepath).with_suffix('.fbm')
-        mats={m for obj in parts for m in obj.data.materials if m}
-        mat_tiles={m:set() for m in mats}
-        for mesh,index,tile in faces:
-            poly=mesh.polygons[index]
-            if poly.material_index<len(mesh.materials) and mesh.materials[poly.material_index]:mat_tiles[mesh.materials[poly.material_index]].add(tile)
-        image_tiles={}
-        for mat in mats:
-            if mat.use_nodes:
-                for node in used_nodes(mat):
-                    if node.type=='TEX_IMAGE' and node.image:image_tiles.setdefault(node.image,set()).update(mat_tiles[mat])
-        copies={};images={}
-        for mat in mats:
-            clone=mat.copy();resources.materials.append(clone);copies[mat]=clone
-            if not clone.use_nodes:continue
-            for node in prepare_material(clone,parts,mat):
-                if node.type!='TEX_IMAGE' or not node.image:continue
-                image=node.image
-                if image not in images:
-                    used=sorted(image_tiles[image],key=lambda t:(t[1],t[0]))
-                    if not used:continue
-                    loaded=[]
-                    for tile in used:loaded.append(image_pixels(image,tile,resources,max_cell=max(1,2048//side)))
-                    w,h=loaded[0][1:]
-                    if any((iw,ih)!=(w,h) for _,iw,ih in loaded):raise ValueError('Atlas tiles must have equal dimensions: '+image.name)
-                    if max(w*side,h*side)>16384:raise ValueError('Atlas would exceed 16384 pixels. Reduce tile resolution before exporting.')
-                    out=np.zeros((h*side,w*side,4),dtype=np.float32)
-                    for tile,(pixels,_,_) in zip(used,loaded):
-                        x,y=cells[tile];out[y*h:(y+1)*h,x*w:(x+1)*w]=pixels
-                    atlas=bpy.data.images.new('_RBX Atlas '+image.name,width=w*side,height=h*side,alpha=True)
-                    resources.images.append(atlas);atlas.colorspace_settings.name=image.colorspace_settings.name
-                    atlas.pixels.foreach_set(out.ravel());atlas.update()
-                    folder.mkdir(parents=True,exist_ok=True)
-                    safe=re.sub(r'[^A-Za-z0-9_.-]+','_',image.name)
-                    path=folder/(safe+'_atlas.png');index=1
-                    while path.exists():path=folder/(safe+f'_atlas_{index}.png');index+=1
-                    atlas.filepath_raw=str(path);atlas.file_format='PNG';atlas.save()
-                    resources.files.append(path);images[image]=atlas
-                if image in images:node.image=images[image];node.extension='EXTEND'
-        for obj in parts:
-            for slot in obj.material_slots:
-                if slot.material in copies:slot.material=copies[slot.material]
-    for mesh,index,tile in faces:
-        uv=mesh.uv_layers.active
-        x,y=cells[tile] if mode=='ATLAS' else (0,0)
-        for i in mesh.polygons[index].loop_indices:
-            p=uv.data[i].uv.copy();uv.data[i].uv=((p.x-tile[0]+x)/side,(p.y-tile[1]+y)/side) if mode=='ATLAS' else (p.x-tile[0],p.y-tile[1])
+    single_images(parts,filepath,resources)

@@ -452,28 +452,6 @@ def update_visibility(*args):
     # Native visibility drivers also work when this add-on is not installed.
     bpy.context.view_layer.update()
 
-def audit(obj):
-    data=json.loads(obj['rbc_manifest'])
-    now=snapshot(obj)
-    problems=[]
-    for n,d in data['original'].items():
-        if n not in now:
-            problems.append('Missing original '+n);continue
-        x=now[n]
-        if any(x[k]!=d[k] for k in ('parent','connect','deform')):problems.append('Original structure changed: '+n)
-        if max(abs(x['matrix'][i][j]-d['matrix'][i][j]) for i in range(4) for j in range(4))>2e-5 or max(abs(x[k][i]-d[k][i]) for k in ('head','tail') for i in range(3))>2e-5:
-            problems.append('Rest transform changed: '+n)
-    included=set()
-    for b in obj.data.bones:
-        if b.use_deform:
-            included.add(b.name);included.update(p.name for p in b.parent_recursive)
-    generated=set(data['generated'])
-    if included & generated:problems.append('Generated bones would be exported: '+', '.join(sorted(included & generated)))
-    if any(obj.data.bones.get(n) is None or obj.data.bones[n].use_deform for n in generated):problems.append('Generated bones missing or marked Deform')
-    if included-set(data['original']):problems.append('Unexpected bones would be exported')
-    ancestors=sorted(n for n in included if not data['original'].get(n,{}).get('deform',True))
-    return {'ok':not problems,'problems':problems,'original_bones':len(data['original']), 'export_bones':len(included), 'required_nondeform_ancestors':ancestors,'generated_bones':len(generated)}
-
 class RBC_MapRow(bpy.types.PropertyGroup):
     bone:StringProperty(name='Bone')
     role:EnumProperty(name='Role',items=ROLES,default='BODY')
@@ -524,16 +502,6 @@ class RBC_OT_generate(bpy.types.Operator):
             # FINISHED retains the undo step for unexpected runtime failures.
             self.report({'ERROR'},'Generation interrupted; Undo to restore: '+str(e));return {'FINISHED'}
         self.report({'INFO'},'Controls generated in the selected armature')
-        return {'FINISHED'}
-
-class RBC_OT_audit(bpy.types.Operator):
-    bl_idname='rbc.audit';bl_label='Verify Export Skeleton'
-    def execute(self,context):
-        o=selected_rig(context)
-        if not o or not o.get('rbc_manifest'):return {'CANCELLED'}
-        result=audit(o)
-        self.report({'INFO'} if result['ok'] else {'ERROR'},
-                    f"{result['export_bones']} original bones; no generated export bones. Required ancestors: {', '.join(result['required_nondeform_ancestors']) or 'none'}" if result['ok'] else '; '.join(result['problems']))
         return {'FINISHED'}
 
 class RBC_OT_snap(bpy.types.Operator):
@@ -597,39 +565,7 @@ class RBC_OT_snap(bpy.types.Operator):
         self.report({'INFO'},'Matched and switched the selected limb')
         return {'FINISHED'}
 
-def key_pose(obj,frame,facial_only=True):
-    data=json.loads(obj['rbc_manifest'])
-    for n in data['generated']:
-        if facial_only and n not in data.get('facial_controls',[]):continue
-        p=obj.pose.bones.get(n)
-        if not p:continue
-        if n.startswith(PREFIX+'C_') or any(n in info['ik'][:2] for info in data['limbs'].values()):
-            for path in ('location','rotation_euler','scale'):
-                if data.get('version',1)<2 and path=='rotation_euler' and any(n in info['pivots'] for info in data['limbs'].values()):
-                    for index in (1,2):p.keyframe_insert(path,index=index,frame=frame,group=n)
-                else:p.keyframe_insert(path,frame=frame,group=n)
-            for k in p.keys():
-                if isinstance(p[k],(float,int)) and k not in ('shape_size',):
-                    p.keyframe_insert('['+json.dumps(k)+']',frame=frame,group=n)
-
-class RBC_OT_key(bpy.types.Operator):
-    bl_idname='rbc.key_pose';bl_label='Key Facial Pose';bl_options={'REGISTER','UNDO'}
-    def execute(self,context):
-        from .. import pose_preview
-        pose_preview.stop()
-        o=selected_rig(context)
-        if not o or not o.get('rbc_manifest'):return {'CANCELLED'}
-        key_pose(o,context.scene.frame_current)
-        self.report({'INFO'},'Facial controls and follow influences keyed; body unchanged')
-        return {'FINISHED'}
-
-class RBC_PT_main(bpy.types.Panel):
-    bl_label='Rig Controls';bl_idname='RBC_PT_main';bl_space_type='VIEW_3D';bl_region_type='UI';bl_category='Roblox Avatar Bundle Tool'
-    def draw(self,context):
-        from .v2 import draw_panel
-        draw_panel(self.layout,context)
-
-CLASSES=(RBC_MapRow,RBC_Settings,RBC_OT_map,RBC_OT_generate,RBC_OT_audit,RBC_OT_snap,RBC_OT_key,RBC_PT_main)
+CLASSES=(RBC_MapRow,RBC_Settings,RBC_OT_map,RBC_OT_generate,RBC_OT_snap)
 def register():
     for cls in CLASSES:bpy.utils.register_class(cls)
     bpy.types.Object.rbc_settings=PointerProperty(type=RBC_Settings)
