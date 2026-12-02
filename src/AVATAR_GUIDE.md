@@ -127,43 +127,33 @@ legs and feet with the existing face/cut-edge tools. Region Colours and opacity
 remain together. Include Loose Head Pieces can include eyes/tongue/teeth that
 are loose components of the same Body mesh.
 
-Fit uses the selected region(s) at frame 0. It preserves the official template's
-vertex order, faces and UV loops; no remeshing, subdivision or UV replacement.
-The initial fit uses corresponding body-part bounds in reference-bone frames,
-then the outer region envelope and sampled edge/face clearance relaxation.
-Clearance is a fraction of body height. Source body geometry/weights are not
-edited. Fitted cage weights are transferred from nearby body triangles, limited
-to four original deform bones per vertex, and converted back to rig rest space.
-The cage then follows the rig rather than receiving object animation tracks.
+Caging needs only the body mesh: no rig and no body part assignment. It keeps
+the official template's vertex order, faces and UV loops; no remeshing,
+subdivision or UV replacement. Clearance (Offset) is a fraction of body height.
+When an export rig is set, fitted cage weights are transferred from nearby body
+triangles (up to four deform bones per vertex) and converted to rig rest space.
 
-Suggested workflow:
-1. Define/check the 15 Body Parts face regions.
-2. At neutral frame 0, put the 3D Cursor on the intended mouth/eye/neck position.
-3. In Fit Guide Points, choose Mouth Center, Left Eye Center, Right Eye Center,
-   or Neck Base and Set Landmark at 3D Cursor. Mirror Eyes can set both eyes from
-   one side. Place targets on the body's surface, not inside an eyeball.
-4. Preview Guided Fit for Head, another individual part, or All Parts.
-5. For extra precision, select one vertex of a preview cage in Edit Mode, place
-   the 3D Cursor at its intended body point, then Pair Cage Vertex with Cursor.
-   Update Target changes the selected guide. Named head guides move the matching
-   template eye/mouth/neck loops together, retaining their topology and UVs.
-6. Refit after changing guides/regions/clearance. Orange/teal guide rings and
-   connector lines show cage vs body targets while a preview is visible.
-7. Inspect the wire cages from several views, especially eyes, mouth, fingers,
-   crotch, armpits and folds. Sampled contacts needing review are shown in the
-   panel. The checks are samples, not a proof of no intersections everywhere.
-8. Apply Fitted Cages replaces the cage mesh data, binds it to the rig, and
-   disables prior non-armature cage generator modifiers so they do not override
-   the fit. A backup stores previous mesh/groups, parenting and modifier flags.
-   Restore Previous Cages restores that state; newly created cages are removed.
-   Discard Preview restores previous cage visibility without applying the fit.
-
-Previews are excluded from export until applied. UV or topology edits to the
-preview are rejected on Apply; move vertices only if refining manually. This is
-a guided fitter, not a promise of a perfect automatic wrap or Roblox acceptance.
-The all-part supplied-file test had unresolved lower-torso contacts that require
-extra guides or manual adjustment. Sampled checks describe neutral frame 0;
-inspect animation poses too. Roblox body cages may have intentional openings.
+Workflow:
+1. Choose the Body in Caging.
+2. Press Head, Torso, Arms and Legs to add each region's guides. Guides are
+   lines of the template cage: rings where body parts meet (neck, waist,
+   shoulders, elbows, wrists, hips, knees, ankles), the template's colour
+   borders (face outline, nose sides, chin, collar, chest, back, sides, arms,
+   hand edges, inner thighs) and the eyes, mouth and nose. They start where the
+   body's own shape suggests (head size, neck, crotch, ankles, and each limb
+   turned to its pose). Press a region again to remove its guides.
+3. Edit Guides and move the points onto the right spots. X Mirror is on, and
+   Alt+click selects a whole ring. Snap to Body lays the selected points on the
+   surface at the Offset distance.
+4. Fit Cage. Guide points stay exactly where you put them. The rest of the cage
+   is filled smoothly between them, using the cage's flat UV layout as the
+   reference (so flat or blocky bodies stay flat), then follows the body.
+   Hug Surface sets how closely it follows the body between guides.
+5. Adjust guides and Refit Cage as often as needed. Edit Cage, Sculpt Cage and
+   Displace Cage change the fitted cage directly.
+6. Apply Cage replaces the _OuterCage mesh data (and binds it to the rig when
+   one is set). A backup keeps the previous meshes; Restore Previous Cages
+   brings them back. Discard Preview drops the fit without applying it.
 
 ## Export Avatar
 Use Export Avatar FBX; body parts, the bound rig, matching _Att/_OuterCage objects
