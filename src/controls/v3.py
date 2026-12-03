@@ -143,8 +143,6 @@ def draw_generated(layout,context):
         layout.separator()
         rigging_tools.draw_settings(layout.column(),context)
     if obj.get('rbc_sync_error'):layout.label(text=obj['rbc_sync_error'],icon='ERROR')
-    from .. import face_bone_count
-    face_bone_count.draw(layout,context)
     layout.separator()
     layout.operator('rbc.remove',text='Delete Controls',icon='TRASH')
 

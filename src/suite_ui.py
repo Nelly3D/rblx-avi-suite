@@ -266,6 +266,8 @@ class RBXSUITE_PT_rig(bpy.types.Panel):
         from . import prepared_avatar
         row=self.layout.row();row.enabled=bool(context.scene.rbx_avatar_source and context.scene.rbc_armature and not prepared_avatar.collection_for(context.scene.rbx_avatar_source))
         row.operator('rbx_suite.set_rest_pose',text='Set Rest Pose...',icon='ARMATURE_DATA')
+        from . import face_bone_count
+        face_bone_count.draw(self.layout,context)
 
 class RBXSUITE_PT_face(bpy.types.Panel):
     bl_label='FACS';bl_idname='RBXSUITE_PT_face';bl_space_type='VIEW_3D';bl_region_type='UI';bl_category='Roblox';bl_order=1
