@@ -59,20 +59,13 @@ class RBC_OT_mirror_shape(bpy.types.Operator):
         except (ValueError,RuntimeError) as exc:self.report({'ERROR'},str(exc));return {'CANCELLED'}
         self.report({'INFO'},'Mirrored shape to '+name);return {'FINISHED'}
 
-def draw_settings(layout,context,visibility=True):
+def draw_settings(layout,context):
     from .controls import ctl
     from .controls.v2 import limb_for
     obj=context.object;p=context.active_pose_bone;l=layout
     from . import pose_preview
     l.enabled=not pose_preview.running()
     l.use_property_split=True;l.use_property_decorate=False
-    from .controls.maintenance import view_flags
-    if visibility:
-        controllers,reference=view_flags(obj)
-        l.label(text='Bone Visibility')
-        row=l.row(align=True)
-        row.operator('rbx_suite.rig_view',text='Controller Bones',depress=controllers).original=False
-        row.operator('rbx_suite.rig_view',text='Reference Bones',depress=reference).original=True
     limb=limb_for(obj,p)
     if limb:
         l.operator('rbc.toggle',text='Snap IK-FK').limb=limb
@@ -82,12 +75,11 @@ def draw_settings(layout,context,visibility=True):
             if key in p:l.prop(p,'["'+key+'"]',text=label,slider=True)
         if any(key in p for key in ('jaw_follow','eye_follow')):
             l.operator('rbc.bake_follow',icon='ACTION')
-    if visibility and not limb and not (p and any(k in p for k in ('jaw_follow','eye_follow'))):l.label(text='Select a limb or facial controller')
 
 def draw_in_existing_settings(self,context):
     if not supports_rig(context):return
     self.layout.separator()
-    draw_settings(self.layout.column(),context,visibility=False)
+    draw_settings(self.layout.column(),context)
 
 def supports_rig(context):
     obj=context.object

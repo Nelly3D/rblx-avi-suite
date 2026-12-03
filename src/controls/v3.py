@@ -120,10 +120,11 @@ def draw_generated(layout,context):
     s=obj.rbc_settings
     from .maintenance import view_flags
     controllers,reference=view_flags(obj)
-    layout.label(text='Bone Visibility')
-    row=layout.row(align=True)
-    row.operator('rbx_suite.rig_view',text='Controller Bones',depress=controllers).original=False
-    row.operator('rbx_suite.rig_view',text='Reference Bones',depress=reference).original=True
+    split=layout.split(factor=.3)
+    split.label(text='Visibility:')
+    row=split.row(align=True)
+    row.operator('rbx_suite.rig_view',text='Controls',depress=controllers).original=False
+    row.operator('rbx_suite.rig_view',text='Reference',depress=reference).original=True
     layout.separator()
     if obj.get('rbc_editing_original'):
         layout.label(text='Editing Reference Bones',icon='EDITMODE_HLT')
@@ -140,7 +141,7 @@ def draw_generated(layout,context):
     from .. import rigging_tools
     if not rigging_tools.has_existing_settings() and obj.mode=='POSE':
         layout.separator()
-        rigging_tools.draw_settings(layout.column(),context,visibility=False)
+        rigging_tools.draw_settings(layout.column(),context)
     if obj.get('rbc_sync_error'):layout.label(text=obj['rbc_sync_error'],icon='ERROR')
     layout.separator()
     layout.operator('rbc.remove',text='Delete Controls',icon='TRASH')
