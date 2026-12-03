@@ -271,6 +271,8 @@ def draw_panel(layout,context):
         header,transfer=layout.panel('suite_transfer',default_closed=True);header.label(text='Transfer Existing Animation')
         if transfer:
             row=transfer.row(align=True);row.prop(s,'transfer_body',toggle=True);row.prop(s,'transfer_face',toggle=True)
+    from .. import face_bone_count
+    face_bone_count.draw(layout,context)
     if obj.get('rbc_manifest'):
         if not obj.get('rbc_editing_original'):layout.operator('rbc.apply_mapping',text='Update Controls',icon='FILE_REFRESH')
         layout.operator('rbc.mapping',text='Back to Controls',icon='BACK')
