@@ -69,8 +69,8 @@ def draw_settings(layout,context,visibility=True):
     from .controls.maintenance import view_flags
     if visibility:
         controllers,reference=view_flags(obj)
-        box=l.box();box.label(text='Bone Visibility')
-        row=box.column(align=True)
+        l.label(text='Bone Visibility')
+        row=l.row(align=True)
         row.operator('rbx_suite.rig_view',text='Controller Bones',depress=controllers).original=False
         row.operator('rbx_suite.rig_view',text='Reference Bones',depress=reference).original=True
     limb=limb_for(obj,p)
