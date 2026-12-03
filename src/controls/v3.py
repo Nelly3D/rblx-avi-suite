@@ -138,7 +138,7 @@ def draw_generated(layout,context):
     row.operator('rbc.edit_shape',text='Edit Custom Shapes',icon='EDITMODE_HLT')
     row.operator('rbc.mirror_shape',text='',icon='MOD_MIRROR')
     from .. import rigging_tools
-    if not rigging_tools.has_existing_settings() and obj.mode=='POSE':
+    if obj.mode=='POSE':
         header,settings=layout.panel('suite_pose_settings',default_closed=False);header.label(text='Pose Settings')
         if settings:rigging_tools.draw_settings(settings,context)
     if obj.get('rbc_sync_error'):layout.label(text=obj['rbc_sync_error'],icon='ERROR')
