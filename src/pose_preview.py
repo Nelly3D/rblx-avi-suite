@@ -218,26 +218,25 @@ def start_mix(context):
     return mix[3]
 
 
-_mix_cache={'key':None,'prepared':None,'sampler':None,'checked':0.,'timer':False}
+_mix_cache={'key':None,'prepared':None,'sampler':None,'timer':False,'version':0}
+
+
+@persistent
+def _note_action_edits(scene,depsgraph):
+    """Any Action edit (keys added, moved or changed) makes the read-ahead poses stale."""
+    for update in depsgraph.updates:
+        if isinstance(update.id,bpy.types.Action):
+            _mix_cache['version']+=1
+            return
 
 
 def mix_signature(context,rig):
-    """Identifies the rig's FACS poses: rig, Action, pose list and every key."""
-    import array,hashlib
-    from .facs_keys import _curves
+    """Cheap identity of the rig's FACS poses: rig, Action, pose list and edit count."""
     from . import pose_mix
     animation=rig.animation_data
     action=animation.action if animation else None
-    digest=hashlib.blake2b(digest_size=16)
-    digest.update(repr((rig.as_pointer(),action.as_pointer() if action else 0,
-                        sorted(pose_mix.pose_names(context)))).encode())
-    if action:
-        for curve in _curves(action,animation.action_slot):
-            points=curve.keyframe_points
-            co=array.array('f',bytes(8*len(points)))
-            points.foreach_get('co',co)
-            digest.update(curve.data_path.encode());digest.update(bytes([curve.array_index]));digest.update(co.tobytes())
-    return digest.hexdigest()
+    return (rig.as_pointer(),action.as_pointer() if action else 0,
+            tuple(sorted(pose_mix.pose_names(context))),_mix_cache['version'])
 
 
 def mix_poses(context,rig):
@@ -276,6 +275,8 @@ def _warm_tick():
             cache['timer']=False;return None
         rig=context.scene.rbc_armature
         sampler=cache['sampler']
+        if sampler is not None and sampler.key!=mix_signature(context,rig):
+            sampler=cache['sampler']=None
         if sampler is None:
             key=mix_signature(context,rig)
             if key==cache['key'] or not pose_mix.pose_names(context):
@@ -284,7 +285,7 @@ def _warm_tick():
             sampler.key=key;cache['sampler']=sampler
         # Frame changes reset unkeyed bone edits; put the user's pose back each tick.
         saved=pose(rig)
-        try:sampler.step(context,budget=.06)
+        try:sampler.step(context,budget=.03)
         finally:
             for name,(matrix,props) in saved.items():
                 bone=rig.pose.bones.get(name)
@@ -304,12 +305,14 @@ def _warm_tick():
 
 
 def warm_mix(context):
-    """From the Mix Poses panel: sample poses ahead in the background, checked once a second."""
+    """From the Mix Poses panel: read the poses ahead in the background when they changed."""
     cache=_mix_cache
-    now=time.monotonic()
-    if cache['timer'] or now-cache['checked']<1. or not _quiet(context):return
-    cache['checked']=now;cache['timer']=True
-    bpy.app.timers.register(_warm_tick,first_interval=.2)
+    if cache['timer'] or not _quiet(context):return
+    rig=context.scene.rbc_armature
+    key=mix_signature(context,rig)
+    if key==cache['key'] or (cache['sampler'] and cache['sampler'].key==key):return
+    cache['timer']=True
+    bpy.app.timers.register(_warm_tick,first_interval=.3)
 
 
 def apply_mix(context):
@@ -747,12 +750,14 @@ CLASSES=(RBXSUITE_PG_face_influence,RBXSUITE_OT_clip_control,RBXSUITE_OT_face_pr
 
 def register():
     for cls in CLASSES:bpy.utils.register_class(cls)
+    bpy.app.handlers.depsgraph_update_post.append(_note_action_edits)
     for name,prop in PROPS.items():setattr(bpy.types.Scene,name,prop)
     for name in HANDLERS:getattr(bpy.app.handlers,name).append(restore_before_change)
 def unregister():
     global _font
     stop()
     if bpy.app.timers.is_registered(_warm_tick):bpy.app.timers.unregister(_warm_tick)
+    if _note_action_edits in bpy.app.handlers.depsgraph_update_post:bpy.app.handlers.depsgraph_update_post.remove(_note_action_edits)
     _mix_cache.update(key=None,prepared=None,sampler=None,timer=False)
     if _font not in (None,0):
         import blf
