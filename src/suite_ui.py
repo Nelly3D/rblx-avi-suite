@@ -291,6 +291,8 @@ class RBXSUITE_PT_face(bpy.types.Panel):
             generate.operator('rbc.generate_facs',icon='ACTION')
             poses.operator('rbc.select_excess_weights',icon='VERTEXSEL')
         pose_preview.draw(l,context)
+        from . import pose_mix
+        pose_mix.draw(l,context)
         from . import lip_sync
         lip_sync.draw(l,context)
 
@@ -430,8 +432,8 @@ def register():
         set=lambda scene,value:setattr(scene,'rbx_suite_uv','SINGLE' if value else 'KEEP'))
     bpy.types.Scene.rbx_export_caps=bpy.props.BoolProperty(name='Generate Caps',default=True,
         description='Close body-part cuts using classic-clothing cap UVs; disable to export without generated caps')
-    from . import region_tools,rigging_tools,pose_preview,lip_sync,custom_shapes,attachments,caging
-    region_tools.register();rigging_tools.register();pose_preview.register();lip_sync.register();custom_shapes.register();attachments.register();caging.register()
+    from . import region_tools,rigging_tools,pose_preview,pose_mix,lip_sync,custom_shapes,attachments,caging
+    region_tools.register();rigging_tools.register();pose_preview.register();pose_mix.register();lip_sync.register();custom_shapes.register();attachments.register();caging.register()
     bpy.types.Scene.rbx_face_root_override=bpy.props.StringProperty(name='Face Root Joint',description='Optional reference bone from the Export rig; leave empty for automatic detection')
     from . import pose_mirror
     pose_mirror.register()
@@ -443,8 +445,8 @@ def unregister():
     unregister_marker_menu()
     from . import pose_mirror
     pose_mirror.unregister()
-    from . import rigging_tools,pose_preview,lip_sync,custom_shapes,attachments,caging
-    caging.unregister();attachments.unregister();custom_shapes.unregister();lip_sync.unregister();pose_preview.unregister();rigging_tools.unregister()
+    from . import rigging_tools,pose_preview,pose_mix,lip_sync,custom_shapes,attachments,caging
+    caging.unregister();attachments.unregister();custom_shapes.unregister();lip_sync.unregister();pose_mix.unregister();pose_preview.unregister();rigging_tools.unregister()
     if hasattr(bpy.types.Scene,'rbx_face_root_override'):del bpy.types.Scene.rbx_face_root_override
     from . import region_tools
     region_tools.unregister()
