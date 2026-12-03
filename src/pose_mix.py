@@ -126,6 +126,8 @@ def draw(layout, context):
     if body is None:
         return
     active = pose_preview.active_preview()
+    if active is None:
+        pose_preview.warm_mix(context)
     row = body.row(align=True)
     if active == 'MIX':
         row.operator('rbx_suite.pose_mix_stop', icon='PAUSE', depress=True)

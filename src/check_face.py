@@ -42,6 +42,75 @@ def prepare(context, rig, name):
     return curves, duration, neutral, parts, by_bone, missing
 
 
+class PoseSampler:
+    """Sample the rig's mapped FACS poses, all at once or a few frames at a time.
+
+    Each ``step`` evaluates frames and puts the scene back on the current frame,
+    so sampling can be spread over timer ticks without the viewport showing it.
+    """
+
+    def __init__(self, context, rig, requested, resolve_follow=True):
+        from . import pose_preview
+        from .facs_keys import bone_channels
+        scene = context.scene
+        from .controls.facs.pose_data import enabled_definitions
+        mapping = enabled_definitions(scene.rbx_avatar_source, scene)
+        frames = {key: int(frame[5:]) for frame, key in mapping.items()
+                  if frame.startswith('Frame') and frame[5:].isdigit() and isinstance(key, str)}
+        if 'Neutral' not in frames:
+            raise ValueError('Map a Neutral pose before playing Check Face')
+        self.requested = set(requested)
+        self.rig = rig
+        self.resolve_follow = resolve_follow
+        self.neutral_frame = frames['Neutral']
+        self.queue = [(None, self.neutral_frame)] + [
+            (split_name(key), frame) for key, frame in frames.items() if split_name(key) <= self.requested]
+        self.helpers = pose_preview.follow_helpers(rig, {p.name for p in rig.pose.bones}) if resolve_follow else []
+        self.channels = bone_channels(rig)
+        self.neutral = None
+        self.poses = {}
+
+    @property
+    def done(self):
+        return not self.queue
+
+    def _sample(self):
+        from . import pose_preview
+        result = pose_preview.pose(self.rig)
+        if self.resolve_follow:
+            # Resolve the driven follow constraints at each authored pose, then
+            # interpolate those transforms with the same weights as the facial bones.
+            for bone, matrix in pose_preview.resolved_follow_pose(self.rig, self.helpers).items():
+                result[bone] = (matrix, result[bone][1])
+        return result
+
+    def step(self, context, budget=None):
+        """Sample the remaining frames, or only as many as fit in ``budget`` seconds (at least one)."""
+        import time
+        from .facs_keys import authored_pose
+        scene = context.scene
+        frame, subframe = scene.frame_current, scene.frame_subframe
+        started = time.perf_counter()
+        try:
+            while self.queue:
+                key, number = self.queue.pop(0)
+                scene.frame_set(number)
+                context.view_layer.update()
+                if key is None:
+                    self.neutral = authored_pose(self.rig, number, self._sample(), channels=self.channels)
+                else:
+                    self.poses[key] = authored_pose(self.rig, number, self._sample(), self.neutral,
+                                                    channels=self.channels)
+                if budget is not None and time.perf_counter() - started >= budget:
+                    break
+        finally:
+            scene.frame_set(frame, subframe=subframe)
+            context.view_layer.update()
+
+    def build(self):
+        return build_poses(self.neutral, self.poses, self.requested)
+
+
 def prepare_poses(context, rig, requested, resolve_follow=True):
     """Sample the rig's mapped FACS poses as deltas from Neutral.
 
@@ -49,45 +118,13 @@ def prepare_poses(context, rig, requested, resolve_follow=True):
     (for live previews that mute their constraints); without it they are left
     to the rig's own drivers, which suits baking keys onto the controls.
     """
-    from . import pose_preview
-    from .facs_keys import authored_pose
+    sampler = PoseSampler(context, rig, requested, resolve_follow)
+    sampler.step(context)
+    return sampler.build()
 
-    scene = context.scene
-    from .controls.facs.pose_data import enabled_definitions
-    mapping = enabled_definitions(scene.rbx_avatar_source, scene)
-    frames = {key: int(frame[5:]) for frame, key in mapping.items()
-              if frame.startswith('Frame') and frame[5:].isdigit() and isinstance(key, str)}
-    if 'Neutral' not in frames:
-        raise ValueError('Map a Neutral pose before playing Check Face')
-    requested = set(requested)
-    pose_frames = {split_name(key):frame for key,frame in frames.items()
-                   if split_name(key) <= requested}
-    frame, subframe = scene.frame_current, scene.frame_subframe
-    poses = {}
-    helpers=pose_preview.follow_helpers(rig,{p.name for p in rig.pose.bones}) if resolve_follow else []
 
-    def sampled_pose():
-        result=pose_preview.pose(rig)
-        if not resolve_follow:
-            return result
-        # Resolve the driven follow constraints at each authored pose, then
-        # interpolate those transforms with the same weights as the facial bones.
-        for bone,matrix in pose_preview.resolved_follow_pose(rig,helpers).items():
-            result[bone]=(matrix,result[bone][1])
-        return result
-
-    try:
-        scene.frame_set(frames['Neutral'])
-        context.view_layer.update()
-        neutral = authored_pose(rig, frames['Neutral'], sampled_pose())
-        for key, frame_number in pose_frames.items():
-            scene.frame_set(frame_number)
-            context.view_layer.update()
-            poses[key] = authored_pose(rig, frame_number, sampled_pose(), neutral)
-    finally:
-        scene.frame_set(frame, subframe=subframe)
-        context.view_layer.update()
-
+def build_poses(neutral, poses, requested):
+    """Turn sampled poses into per-bone deltas from Neutral, correctives last."""
     # Remove the already represented lower-order poses from each corrective.
     # Multiply the participating weights for the residual's activation.
     sources = {}
