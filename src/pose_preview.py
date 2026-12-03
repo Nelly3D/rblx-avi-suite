@@ -198,7 +198,7 @@ def start_mix(context):
             'auto_key':scene.tool_settings.use_keyframe_insert_auto,
             'action':animation.action if animation else None,'slot':animation.action_slot if animation else None,
             'nla':[(track,track.mute) for track in animation.nla_tracks] if animation else [],
-            'constraints':[],'timer':None,'mix':mix,'clip_name':'MIX','label':'MIX PREVIEW',
+            'constraints':[],'timer':None,'mix':mix,'clip_name':'MIX','label':'MIX POSES PREVIEW',
             'window':context.window,'paused':False}
     for name in follow_helpers(rig,set(mix[2])):
         for constraint in rig.pose.bones[name].constraints:
@@ -218,13 +218,19 @@ def start_mix(context):
     return mix[3]
 
 
+def mix_poses():
+    """Base poses the running mix preview can show."""
+    if not _state or 'mix' not in _state:return set()
+    return {next(iter(key)) for sources in _state['mix'][2].values() for key,_ in sources if len(key)==1}
+
+
 def apply_mix(context):
     """Re-pose the rig from the Mix Poses weights while the mix preview runs."""
     state=_state
     if not state or 'mix' not in state or context.scene!=state['scene']:return
     from . import check_face,pose_mix
     neutral,parts,by_bone,_=state['mix']
-    check_face.apply_weights(state['rig'],neutral,parts,by_bone,pose_mix.weights(state['scene']))
+    check_face.apply_weights(state['rig'],neutral,parts,by_bone,pose_mix.weights(context))
     state['rig'].update_tag();context.view_layer.update();redraw()
 
 
@@ -370,7 +376,7 @@ def banner():
     import blf
     font=overlay_font()
     blf.position(font,24,64,0);blf.size(font,18);blf.color(font,1,.62,.12,1)
-    blf.draw(font,(_state.get('label') or _state.get('clip_name') or 'FACS POSE PREVIEW')+(' (Paused)' if _state.get('paused') else '')+'  |  Space / Esc to stop')
+    blf.draw(font,(_state.get('label') or _state.get('clip_name') or 'FACS POSE PREVIEW')+(' (Paused)' if _state.get('paused') else '')+('  |  Close Mix Poses to stop' if 'mix' in _state else '  |  Space / Esc to stop'))
 
 def overlay_font():
     # Keep our font size and shadow settings separate from Blender's own labels.
@@ -517,7 +523,7 @@ class RBXSUITE_OT_clip_control(bpy.types.Operator):
 class RBXSUITE_OT_face_preview(bpy.types.Operator):
     bl_idname='rbx_suite.face_preview';bl_label='Preview Face Pose'
     bl_description='Preview facial animation without changing keys; Space or Esc restores the pose'
-    clip:EnumProperty(items=[('CURRENT','Current Pose',''),('CAMERA','Camera',''),('MIX','Mix Poses','')]+[(name,name,'') for name in CLIPS],
+    clip:EnumProperty(items=[('CURRENT','Current Pose',''),('CAMERA','Camera','')]+[(name,name,'') for name in CLIPS],
                       default='CURRENT',options={'SKIP_SAVE'})
     def execute(self,context):
         if running():
@@ -535,10 +541,6 @@ class RBXSUITE_OT_face_preview(bpy.types.Operator):
                 if not bpy.app.background:
                     import webbrowser
                     webbrowser.open(url)
-            elif self.clip=='MIX':
-                missing=start_mix(context)
-                if missing:
-                    self.report({'INFO'},'No keyed pose for: '+', '.join(missing))
             else:
                 missing=start_check_face(context,self.clip)
                 if missing:
