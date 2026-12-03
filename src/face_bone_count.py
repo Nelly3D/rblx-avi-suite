@@ -19,5 +19,4 @@ def draw(layout, context):
     except Exception:
         return
     row = layout.row()
-    row.active = False
     row.label(text=f'Face Bones: {total}')
