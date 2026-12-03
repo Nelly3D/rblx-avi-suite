@@ -59,7 +59,7 @@ class RBC_OT_mirror_shape(bpy.types.Operator):
         except (ValueError,RuntimeError) as exc:self.report({'ERROR'},str(exc));return {'CANCELLED'}
         self.report({'INFO'},'Mirrored shape to '+name);return {'FINISHED'}
 
-def draw_settings(layout,context):
+def draw_settings(layout,context,visibility=True):
     from .controls import ctl
     from .controls.v2 import limb_for
     obj=context.object;p=context.active_pose_bone;l=layout
@@ -67,11 +67,12 @@ def draw_settings(layout,context):
     l.enabled=not pose_preview.running()
     l.use_property_split=True;l.use_property_decorate=False
     from .controls.maintenance import view_flags
-    controllers,reference=view_flags(obj)
-    box=l.box();box.label(text='Bone Visibility')
-    row=box.column(align=True)
-    row.operator('rbx_suite.rig_view',text='Controller Bones',depress=controllers).original=False
-    row.operator('rbx_suite.rig_view',text='Reference Bones',depress=reference).original=True
+    if visibility:
+        controllers,reference=view_flags(obj)
+        box=l.box();box.label(text='Bone Visibility')
+        row=box.column(align=True)
+        row.operator('rbx_suite.rig_view',text='Controller Bones',depress=controllers).original=False
+        row.operator('rbx_suite.rig_view',text='Reference Bones',depress=reference).original=True
     limb=limb_for(obj,p)
     if limb:
         l.operator('rbc.toggle',text='Snap IK-FK').limb=limb
@@ -81,13 +82,45 @@ def draw_settings(layout,context):
             if key in p:l.prop(p,'["'+key+'"]',text=label,slider=True)
         if any(key in p for key in ('jaw_follow','eye_follow')):
             l.operator('rbc.bake_follow',icon='ACTION')
-    if not limb and not (p and any(k in p for k in ('jaw_follow','eye_follow'))):l.label(text='Select a limb or facial controller')
+    if visibility and not limb and not (p and any(k in p for k in ('jaw_follow','eye_follow'))):l.label(text='Select a limb or facial controller')
+
+def draw_in_existing_settings(self,context):
+    if not supports_rig(context):return
+    self.layout.separator()
+    draw_settings(self.layout.column(),context,visibility=False)
+
+def supports_rig(context):
+    obj=context.object
+    return bool(obj and obj.type=='ARMATURE' and obj.mode=='POSE' and obj.get('rbc_manifest'))
+
+_attached=[]
+
+def attach_settings():
+    # Auto-Rig Pro owns its Bone Properties panel. Append a draw callback; never replace/register it.
+    target=bpy.types.Panel.bl_rna_get_subclass_py('ARP_PT_BoneCustomProps',None)
+    for cls in list(_attached):
+        if cls is not target:
+            try:cls.remove(draw_in_existing_settings)
+            except (RuntimeError,ValueError):pass
+            _attached.remove(cls)
+    if target and target not in _attached:
+        target.append(draw_in_existing_settings);_attached.append(target)
+    return 1.
+
+def has_existing_settings():return bool(_attached)
 
 from .bake_follow import RBC_OT_bake_follow
 
 CLASSES=(RBC_OT_refresh_mapping,RBC_OT_mirror_shape,RBC_OT_bake_follow)
 def register():
     for cls in CLASSES:bpy.utils.register_class(cls)
+    attach_settings()
+    bpy.app.timers.register(attach_settings,first_interval=1.,persistent=True)
 def unregister():
+    if bpy.app.timers.is_registered(attach_settings):bpy.app.timers.unregister(attach_settings)
+    for cls in _attached:
+        try:cls.remove(draw_in_existing_settings)
+        except (RuntimeError,ValueError):pass
+    _attached.clear()
     for cls in reversed(CLASSES):
         if getattr(cls,'is_registered',False):bpy.utils.unregister_class(cls)
