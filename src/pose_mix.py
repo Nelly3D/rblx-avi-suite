@@ -1,15 +1,19 @@
 """Mix Poses: preview the rig's FACS poses together, for testing only.
 
-A dialog laid out like Add Poses gives every base pose a slider (all at 0
-when it opens). Poses add together the way Roblox does: each pose's change
-from Neutral is scaled by its slider, and mapped combination poses add their
-correction when all of their parts are in. The preview never keys or edits
-the Action; closing the dialog puts the rig back.
+The sidebar lists every base pose by category (like Add Poses) with a slider,
+all at 0 by default. Raising a slider starts the preview, which stays on while
+the viewport is orbited, panned or zoomed, until Stop Mixing. Poses add
+together the way Roblox does: each pose's change from Neutral is scaled by its
+slider, and mapped combination poses add their correction when all of their
+parts are in. The preview never keys or edits the Action; stopping puts the
+rig back.
 """
 import re
 
 import bpy
-from bpy.props import CollectionProperty, FloatProperty
+from bpy.props import FloatProperty, PointerProperty
+
+SECTIONS = ('Mouth', 'Nose', 'Eyes', 'Brows', 'Tongue', 'Jaw')
 
 
 def pose_names(context):
@@ -24,18 +28,79 @@ def pose_names(context):
             and isinstance(name, str) and name != 'Neutral' and '_' not in name]
 
 
+def all_poses():
+    from .controls.facs.pose_list import GROUP_POSES
+    return [name for section in SECTIONS for name in GROUP_POSES[section.lower()]]
+
+
 def weights(context):
-    return {item.name: item.weight for item in context.window_manager.rbx_pose_mix}
+    sliders = context.window_manager.rbx_pose_mix
+    return {name: getattr(sliders, name) for name in all_poses()}
+
+
+def _start_later():
+    """Start the preview outside the slider's update callback."""
+    from . import pose_preview
+    context = bpy.context
+    if pose_preview.active_preview() is None and any(weights(context).values()):
+        try:
+            missing = pose_preview.start_mix(context)
+        except (RuntimeError, ValueError) as error:
+            pose_preview.stop()
+            print('Mix Poses:', error)
+            return None
+        if missing:
+            print('Mix Poses: no keyed pose for', ', '.join(missing))
+    return None
 
 
 def _refresh(self, context):
     from . import pose_preview
-    pose_preview.apply_mix(context)
+    if pose_preview.active_preview() == 'MIX':
+        pose_preview.apply_mix(context)
+    elif pose_preview.active_preview() is None and any(weights(context).values()):
+        bpy.app.timers.register(_start_later, first_interval=0.)
 
 
-class RBXSUITE_PG_pose_mix(bpy.types.PropertyGroup):
-    weight: FloatProperty(name='Weight', description='How much of this pose to show',
-                          default=0., min=0., max=1., update=_refresh)
+class RBXSUITE_OT_pose_mix_start(bpy.types.Operator):
+    bl_idname = 'rbx_suite.pose_mix_start'
+    bl_label = 'Preview Mix'
+    bl_description = 'Show the slider mix on the rig again'
+    bl_options = {'INTERNAL'}
+
+    @classmethod
+    def poll(cls, context):
+        from . import pose_preview
+        return pose_preview.active_preview() is None and any(weights(context).values())
+
+    def execute(self, context):
+        from . import pose_preview
+        try:
+            missing = pose_preview.start_mix(context)
+        except (RuntimeError, ValueError) as error:
+            pose_preview.stop()
+            self.report({'ERROR'}, str(error))
+            return {'CANCELLED'}
+        if missing:
+            self.report({'INFO'}, 'No keyed pose for: ' + ', '.join(missing))
+        return {'FINISHED'}
+
+
+class RBXSUITE_OT_pose_mix_stop(bpy.types.Operator):
+    bl_idname = 'rbx_suite.pose_mix_stop'
+    bl_label = 'Stop Mixing'
+    bl_description = 'Stop the mix preview and put the rig back; the sliders keep their values'
+    bl_options = {'INTERNAL'}
+
+    @classmethod
+    def poll(cls, context):
+        from . import pose_preview
+        return pose_preview.active_preview() == 'MIX'
+
+    def execute(self, context):
+        from . import pose_preview
+        pose_preview.stop()
+        return {'FINISHED'}
 
 
 class RBXSUITE_OT_pose_mix_reset(bpy.types.Operator):
@@ -45,104 +110,69 @@ class RBXSUITE_OT_pose_mix_reset(bpy.types.Operator):
     bl_options = {'INTERNAL'}
 
     def execute(self, context):
-        for item in context.window_manager.rbx_pose_mix:
-            if item.weight:
-                item.weight = 0.
+        sliders = context.window_manager.rbx_pose_mix
+        for name in all_poses():
+            if getattr(sliders, name):
+                setattr(sliders, name, 0.)
         return {'FINISHED'}
-
-
-class RBXSUITE_OT_pose_mix(bpy.types.Operator):
-    bl_idname = 'rbx_suite.pose_mix'
-    bl_label = 'Mix Poses'
-    bl_description = 'Preview FACS poses together with a slider for each. Nothing is keyed; closing puts the rig back'
-    bl_options = {'INTERNAL'}
-
-    @classmethod
-    def poll(cls, context):
-        from . import pose_preview
-        scene = context.scene
-        # The dialog's Close button runs this operator while its own preview is on.
-        return bool(getattr(scene, 'rbc_armature', None)) and pose_preview.active_preview() in (None, 'MIX')
-
-    def invoke(self, context, event):
-        from . import pose_preview
-        from .controls.facs.pose_list import GROUP_POSES
-        items = context.window_manager.rbx_pose_mix
-        items.clear()
-        for name in (name for group in GROUP_POSES.values() for name in group):
-            items.add().name = name
-        try:
-            missing = pose_preview.start_mix(context)
-        except (RuntimeError, ValueError) as error:
-            pose_preview.stop()
-            self.report({'ERROR'}, str(error))
-            return {'CANCELLED'}
-        if missing:
-            self.report({'INFO'}, 'No keyed pose for: ' + ', '.join(missing))
-        return context.window_manager.invoke_props_dialog(self, width=520, title='Mix Poses')
-
-    def draw(self, context):
-        from .controls.facs.descriptions import icon_value
-        from .controls.facs.pose_list import GROUP_POSES, POSE_COLUMNS, SECONDARY_GROUPS, pose_label
-        layout = self.layout
-        sliders = {item.name: item for item in context.window_manager.rbx_pose_mix}
-        from . import pose_preview
-        mapped = pose_preview.mix_poses()
-        grid = layout.row()
-        for heading, _ in POSE_COLUMNS:
-            column = grid.column(align=True)
-            sections = ((heading, None), *SECONDARY_GROUPS.get(heading, ()))
-            for index, (section, _) in enumerate(sections):
-                if index:
-                    column.separator()
-                panel = column.box()
-                panel.label(text=section, icon_value=icon_value(section.lower()))
-                panel.separator(type='LINE', factor=0.45)
-                rows = panel.column(align=True)
-                for name in GROUP_POSES[section.lower()]:
-                    option = rows.row(align=True)
-                    option.enabled = name in mapped
-                    if name in sliders:
-                        option.prop(sliders[name], 'weight', text=pose_label(name), slider=True)
-        layout.separator(factor=0.5)
-        footer = layout.row(align=True)
-        footer.scale_y = 1.2
-        footer.operator('rbx_suite.pose_mix_reset', icon='LOOP_BACK')
-        footer.operator_context = 'EXEC_DEFAULT'
-        footer.template_popup_confirm(self.bl_idname, text='Close', cancel_text='')
-
-    def execute(self, context):
-        from . import pose_preview
-        pose_preview.stop()
-        return {'FINISHED'}
-
-    def cancel(self, context):
-        from . import pose_preview
-        pose_preview.stop()
 
 
 def draw(layout, context):
+    from . import pose_preview
+    from .controls.facs.descriptions import icon_value
+    from .controls.facs.pose_list import GROUP_POSES, pose_label
     header, body = layout.panel('suite_pose_mix', default_closed=True)
     header.label(text='Mix Poses')
     if body is None:
         return
-    row = body.row()
-    row.operator_context = 'INVOKE_DEFAULT'
-    row.operator('rbx_suite.pose_mix', text='Mix Poses', icon='POSE_HLT')
+    active = pose_preview.active_preview()
+    row = body.row(align=True)
+    if active == 'MIX':
+        row.operator('rbx_suite.pose_mix_stop', icon='PAUSE', depress=True)
+    elif any(weights(context).values()):
+        row.operator('rbx_suite.pose_mix_start', icon='PLAY')
+    else:
+        row.label(text='Raise a slider to preview')
+    row.operator('rbx_suite.pose_mix_reset', text='', icon='LOOP_BACK')
+    sliders = context.window_manager.rbx_pose_mix
+    mapped = set(pose_names(context))
+    column = body.column()
+    column.enabled = active in (None, 'MIX')
+    column.use_property_split = False
+    for section in SECTIONS:
+        head, poses = column.panel('suite_pose_mix_' + section.lower(), default_closed=section != 'Mouth')
+        head.label(text=section, icon_value=icon_value(section.lower()))
+        if poses is None:
+            continue
+        group = poses.column(align=True)
+        for name in GROUP_POSES[section.lower()]:
+            line = group.row(align=True)
+            line.enabled = name in mapped
+            line.prop(sliders, name, text=pose_label(name), slider=True)
 
 
-CLASSES = (RBXSUITE_PG_pose_mix, RBXSUITE_OT_pose_mix_reset, RBXSUITE_OT_pose_mix)
+class RBXSUITE_PG_pose_mix(bpy.types.PropertyGroup):
+    pass
+
+
+CLASSES = (RBXSUITE_OT_pose_mix_start, RBXSUITE_OT_pose_mix_stop, RBXSUITE_OT_pose_mix_reset)
 
 
 def register():
+    from .controls.facs.pose_list import pose_label
+    RBXSUITE_PG_pose_mix.__annotations__ = {
+        name: FloatProperty(name=pose_label(name), description='How much of this pose to show',
+                            default=0., min=0., max=1., update=_refresh)
+        for name in all_poses()}
+    bpy.utils.register_class(RBXSUITE_PG_pose_mix)
     for cls in CLASSES:
         bpy.utils.register_class(cls)
-    bpy.types.WindowManager.rbx_pose_mix = CollectionProperty(type=RBXSUITE_PG_pose_mix, options={'SKIP_SAVE'})
+    bpy.types.WindowManager.rbx_pose_mix = PointerProperty(type=RBXSUITE_PG_pose_mix, options={'SKIP_SAVE'})
 
 
 def unregister():
     if hasattr(bpy.types.WindowManager, 'rbx_pose_mix'):
         del bpy.types.WindowManager.rbx_pose_mix
-    for cls in reversed(CLASSES):
+    for cls in (*reversed(CLASSES), RBXSUITE_PG_pose_mix):
         if getattr(cls, 'is_registered', False):
             bpy.utils.unregister_class(cls)
