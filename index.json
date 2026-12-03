@@ -7,7 +7,7 @@
       "id": "roblox_avatar_suite",
       "name": "Roblox Avatar Suite",
       "tagline": "Build, rig, animate and export Roblox avatar bundles",
-      "version": "2.31.36",
+      "version": "2.31.38",
       "type": "add-on",
       "maintainer": "M3D and OpenAI",
       "license": [
@@ -23,9 +23,9 @@
         "Rigging",
         "Animation"
       ],
-      "archive_url": "https://github.com/Nelly3D/rblx-avi-suite/releases/download/v2.31.36/roblox_avatar_suite-2.31.36.zip",
-      "archive_size": 134359207,
-      "archive_hash": "sha256:819b676855c88f92909361ae42c77e83489ff53c5c8fa53f6ead53c359cdd72d"
+      "archive_url": "https://github.com/Nelly3D/rblx-avi-suite/releases/download/v2.31.38/roblox_avatar_suite-2.31.38.zip",
+      "archive_size": 134360958,
+      "archive_hash": "sha256:399a6498988c7378d9c4c0ab4cd8966e6ff8581e633040338f4ff10ba112f124"
     }
   ]
 }
