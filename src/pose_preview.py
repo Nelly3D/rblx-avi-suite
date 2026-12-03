@@ -179,6 +179,61 @@ def start_camera(context):
     return live[3],link.url
 
 
+def start_mix(context):
+    """Show the Mix Poses weights on the rig until stopped; never keys."""
+    global _state,_draw
+    from . import check_face,pose_mix
+    stop()
+    scene=context.scene;rig=scene.rbc_armature
+    if not rig or rig.mode=='EDIT':
+        raise RuntimeError('Choose a character rig and finish editing bones')
+    if context.screen and context.screen.is_animation_playing:
+        raise RuntimeError('Stop timeline playback before previewing a mix')
+    mix=check_face.prepare_poses(context,rig,set(pose_mix.pose_names(context)))
+    animation=rig.animation_data
+    saved=pose(rig)
+    transforms={p.name:(tuple(p.location),tuple(p.rotation_euler),tuple(p.rotation_quaternion),
+                        tuple(p.rotation_axis_angle),tuple(p.scale),p.rotation_mode) for p in rig.pose.bones}
+    _state={'scene':scene,'rig':rig,'saved':saved,'transforms':transforms,
+            'auto_key':scene.tool_settings.use_keyframe_insert_auto,
+            'action':animation.action if animation else None,'slot':animation.action_slot if animation else None,
+            'nla':[(track,track.mute) for track in animation.nla_tracks] if animation else [],
+            'constraints':[],'timer':None,'mix':mix,'clip_name':'MIX','label':'MIX POSES PREVIEW',
+            'window':context.window,'paused':False}
+    for name in follow_helpers(rig,set(mix[2])):
+        for constraint in rig.pose.bones[name].constraints:
+            _state['constraints'].append((constraint,constraint.mute))
+            constraint.mute=True
+    if animation:
+        animation.action=None
+        for track,_ in _state['nla']:track.mute=True
+    for bone,(matrix,properties) in saved.items():
+        p=rig.pose.bones[bone]
+        p.matrix_basis=matrix
+        for prop,value in properties.items():p[prop]=value
+    scene.tool_settings.use_keyframe_insert_auto=False
+    if not bpy.app.background:
+        _draw=bpy.types.SpaceView3D.draw_handler_add(banner,(),'WINDOW','POST_PIXEL')
+    apply_mix(context)
+    return mix[3]
+
+
+def mix_poses():
+    """Base poses the running mix preview can show."""
+    if not _state or 'mix' not in _state:return set()
+    return {next(iter(key)) for sources in _state['mix'][2].values() for key,_ in sources if len(key)==1}
+
+
+def apply_mix(context):
+    """Re-pose the rig from the Mix Poses weights while the mix preview runs."""
+    state=_state
+    if not state or 'mix' not in state or context.scene!=state['scene']:return
+    from . import check_face,pose_mix
+    neutral,parts,by_bone,_=state['mix']
+    check_face.apply_weights(state['rig'],neutral,parts,by_bone,pose_mix.weights(context))
+    state['rig'].update_tag();context.view_layer.update();redraw()
+
+
 def step_camera(state):
     """Ease toward the latest camera weights; hold the last pose if tracking drops."""
     from . import check_face,camera_link
@@ -242,6 +297,7 @@ def step(elapsed=None):
     state=_state
     if not state:return False
     scene=state['scene'];rig=state['rig']
+    if 'mix' in state:return True
     if elapsed is None and 'live' not in state:
         now=time.monotonic();foreground=app_focus.is_foreground(now)
         elapsed=_clock.sample(now,foreground)-state['started']
@@ -320,7 +376,7 @@ def banner():
     import blf
     font=overlay_font()
     blf.position(font,24,64,0);blf.size(font,18);blf.color(font,1,.62,.12,1)
-    blf.draw(font,(_state.get('label') or _state.get('clip_name') or 'FACS POSE PREVIEW')+(' (Paused)' if _state.get('paused') else '')+'  |  Space / Esc to stop')
+    blf.draw(font,(_state.get('label') or _state.get('clip_name') or 'FACS POSE PREVIEW')+(' (Paused)' if _state.get('paused') else '')+('  |  Close Mix Poses to stop' if 'mix' in _state else '  |  Space / Esc to stop'))
 
 def overlay_font():
     # Keep our font size and shadow settings separate from Blender's own labels.
