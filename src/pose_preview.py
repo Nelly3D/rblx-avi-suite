@@ -189,7 +189,7 @@ def start_mix(context):
         raise RuntimeError('Choose a character rig and finish editing bones')
     if context.screen and context.screen.is_animation_playing:
         raise RuntimeError('Stop timeline playback before previewing a mix')
-    mix=check_face.prepare_poses(context,rig,set(pose_mix.pose_names(context)))
+    mix=mix_poses(context,rig)
     animation=rig.animation_data
     saved=pose(rig)
     transforms={p.name:(tuple(p.location),tuple(p.rotation_euler),tuple(p.rotation_quaternion),
@@ -216,6 +216,100 @@ def start_mix(context):
         _draw=bpy.types.SpaceView3D.draw_handler_add(banner,(),'WINDOW','POST_PIXEL')
     apply_mix(context)
     return mix[3]
+
+
+_mix_cache={'key':None,'prepared':None,'sampler':None,'checked':0.,'timer':False}
+
+
+def mix_signature(context,rig):
+    """Identifies the rig's FACS poses: rig, Action, pose list and every key."""
+    import array,hashlib
+    from .facs_keys import _curves
+    from . import pose_mix
+    animation=rig.animation_data
+    action=animation.action if animation else None
+    digest=hashlib.blake2b(digest_size=16)
+    digest.update(repr((rig.as_pointer(),action.as_pointer() if action else 0,
+                        sorted(pose_mix.pose_names(context)))).encode())
+    if action:
+        for curve in _curves(action,animation.action_slot):
+            points=curve.keyframe_points
+            co=array.array('f',bytes(8*len(points)))
+            points.foreach_get('co',co)
+            digest.update(curve.data_path.encode());digest.update(bytes([curve.array_index]));digest.update(co.tobytes())
+    return digest.hexdigest()
+
+
+def mix_poses(context,rig):
+    """The sampled FACS poses for Mix Poses, reusing what was sampled ahead."""
+    from . import check_face,pose_mix
+    cache=_mix_cache
+    key=mix_signature(context,rig)
+    if cache['key']==key and cache['prepared']:
+        return cache['prepared']
+    sampler=cache['sampler'] if cache['sampler'] and cache['sampler'].key==key else None
+    if sampler is None:
+        sampler=check_face.PoseSampler(context,rig,set(pose_mix.pose_names(context)))
+    sampler.step(context)
+    cache.update(key=key,prepared=sampler.build(),sampler=None)
+    return cache['prepared']
+
+
+def _quiet(context):
+    """True when sampling frames can't disturb the user: no preview, playback or tool running."""
+    scene=context.scene;rig=getattr(scene,'rbc_armature',None)
+    if _state or not rig or rig.mode=='EDIT':return False
+    for window in context.window_manager.windows:
+        screen=window.screen
+        if screen and (screen.is_animation_playing or getattr(screen,'is_scrubbing',False)):return False
+        if len(getattr(window,'modal_operators',())):return False
+    return True
+
+
+def _warm_tick():
+    """Sample a few FACS frames per tick so the first slider drag starts at once."""
+    from . import check_face,pose_mix
+    cache=_mix_cache
+    context=bpy.context
+    try:
+        if not _quiet(context):
+            cache['timer']=False;return None
+        rig=context.scene.rbc_armature
+        sampler=cache['sampler']
+        if sampler is None:
+            key=mix_signature(context,rig)
+            if key==cache['key'] or not pose_mix.pose_names(context):
+                cache['timer']=False;return None
+            sampler=check_face.PoseSampler(context,rig,set(pose_mix.pose_names(context)))
+            sampler.key=key;cache['sampler']=sampler
+        # Frame changes reset unkeyed bone edits; put the user's pose back each tick.
+        saved=pose(rig)
+        try:sampler.step(context,budget=.06)
+        finally:
+            for name,(matrix,props) in saved.items():
+                bone=rig.pose.bones.get(name)
+                if bone:
+                    bone.matrix_basis=matrix
+                    for prop,value in props.items():bone[prop]=value
+            rig.update_tag();context.view_layer.update()
+        if sampler.done:
+            if mix_signature(context,rig)==sampler.key:
+                cache.update(key=sampler.key,prepared=sampler.build())
+            cache['sampler']=None
+            cache['timer']=False;return None
+        return .02
+    except (ReferenceError,AttributeError,RuntimeError,ValueError):
+        cache.update(sampler=None,timer=False)
+        return None
+
+
+def warm_mix(context):
+    """From the Mix Poses panel: sample poses ahead in the background, checked once a second."""
+    cache=_mix_cache
+    now=time.monotonic()
+    if cache['timer'] or now-cache['checked']<1. or not _quiet(context):return
+    cache['checked']=now;cache['timer']=True
+    bpy.app.timers.register(_warm_tick,first_interval=.2)
 
 
 def apply_mix(context):
@@ -658,6 +752,8 @@ def register():
 def unregister():
     global _font
     stop()
+    if bpy.app.timers.is_registered(_warm_tick):bpy.app.timers.unregister(_warm_tick)
+    _mix_cache.update(key=None,prepared=None,sampler=None,timer=False)
     if _font not in (None,0):
         import blf
         blf.unload(_font)
