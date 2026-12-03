@@ -65,6 +65,18 @@ def stats_rows(context):
     return 1
 
 
+def redraw_soon(area):
+    """A redraw tagged while drawing is dropped, so tag it from a timer instead."""
+    import bpy
+    pointer=area.as_pointer()
+    def tick():
+        for window in bpy.context.window_manager.windows:
+            for other in window.screen.areas:
+                if other.as_pointer()==pointer:other.tag_redraw()
+        return None
+    bpy.app.timers.register(tick,first_interval=1/60)
+
+
 def info_anchor(context):
     prefs=context.preferences;space=context.space_data
     scale=prefs.system.ui_scale or prefs.system.dpi/72.
@@ -75,7 +87,7 @@ def info_anchor(context):
     duration=0. if prefs.view.use_reduce_motion else .2
     (left,bottom,right,top),moving=smooth_rect(
         (context.area.as_pointer(),context.region.as_pointer()),target,time.monotonic(),duration)
-    if moving:context.area.tag_redraw()
+    if moving:redraw_soon(context.area)
     x=int(left+unit*.5);y=int(top-unit*.1)
     overlay=space.overlay
     if overlay.show_text:
