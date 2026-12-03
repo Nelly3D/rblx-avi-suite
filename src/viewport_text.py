@@ -89,7 +89,8 @@ def info_anchor(context):
         # Reserve engine-status lines when the render engine can report them.
         if space.shading.type=='RENDERED':y-=3*line
     if getattr(overlay,'show_stats',False):
-        y=int(y-.6*line)-stats_rows(context)*line
+        from .face_bone_count import overlay_visible
+        y=int(y-.6*line)-(stats_rows(context)+overlay_visible(context))*line
     if getattr(overlay,'show_performance',False):y-=4*line
     # One full empty line separates the last native baseline from our heading.
     return x,y-2*line,right,bottom,line,points*scale,scale
