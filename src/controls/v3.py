@@ -120,17 +120,18 @@ def draw_generated(layout,context):
     s=obj.rbc_settings
     from .maintenance import view_flags
     controllers,reference=view_flags(obj)
-    box=layout.box();box.label(text='Bone Visibility')
-    col=box.column(align=True)
-    col.operator('rbx_suite.rig_view',text='Controller Bones',depress=controllers).original=False
-    col.operator('rbx_suite.rig_view',text='Reference Bones',depress=reference).original=True
+    split=layout.split(factor=.3)
+    split.label(text='Visibility:')
+    row=split.row(align=True)
+    row.operator('rbx_suite.rig_view',text='Controls',depress=controllers).original=False
+    row.operator('rbx_suite.rig_view',text='Reference',depress=reference).original=True
     layout.separator()
     if obj.get('rbc_editing_original'):
         layout.label(text='Editing Reference Bones',icon='EDITMODE_HLT')
-        edits=layout.box().column(align=True)
+        edits=layout.column(align=True)
         edits.operator('rbc.finish_original',icon='CHECKMARK')
         edits.operator('rbc.mapping',text='Map Reference Bones',icon='BONE_DATA');return
-    edits=layout.box().column(align=True)
+    edits=layout.column(align=True)
     edits.operator('rbc.edit_original',text='Edit Reference Bones',icon='EDITMODE_HLT')
     edits.operator('rbc.mapping',text='Map Reference Bones',icon='BONE_DATA')
     row=edits.row(align=True)
@@ -138,12 +139,12 @@ def draw_generated(layout,context):
     row.operator('rbc.edit_shape',text='Edit Custom Shapes',icon='EDITMODE_HLT')
     row.operator('rbc.mirror_shape',text='',icon='MOD_MIRROR')
     from .. import rigging_tools
-    if obj.mode=='POSE':
-        header,settings=layout.panel('suite_pose_settings',default_closed=False);header.label(text='Pose Settings')
-        if settings:rigging_tools.draw_settings(settings,context)
+    if not rigging_tools.has_existing_settings() and obj.mode=='POSE':
+        layout.separator()
+        rigging_tools.draw_settings(layout.column(),context)
     if obj.get('rbc_sync_error'):layout.label(text=obj['rbc_sync_error'],icon='ERROR')
     layout.separator()
-    layout.box().operator('rbc.remove',text='Delete Controls',icon='TRASH')
+    layout.operator('rbc.remove',text='Delete Controls',icon='TRASH')
 
 
 

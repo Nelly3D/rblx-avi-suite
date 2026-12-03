@@ -91,7 +91,7 @@ class RBXSUITE_OT_shape_preset(bpy.types.Operator):
         return {'FINISHED'}
 
 def draw(layout,context):
-    box=layout.box();box.operator('rbc.finish_shape',icon='CHECKMARK')
+    box=layout.column();box.operator('rbc.finish_shape',icon='CHECKMARK')
     box.operator('rbx_suite.shape_reset',icon='LOOP_BACK')
     box.prop(context.scene,'rbx_custom_slide',text='Head ↔ Tail',slider=True)
     row=box.row(align=True);row.prop(context.scene,'rbx_custom_preset',text='');row.operator('rbx_suite.shape_preset')
