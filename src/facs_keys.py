@@ -87,23 +87,35 @@ def _bone_channels(rig):
     return bones
 
 
-def _keyed(curve, frame):
-    return any(abs(key.co.x - frame) < 1e-4 for key in curve.keyframe_points)
+def bone_channels(rig):
+    """Per pose bone: its transform curves and the whole frames it has keys on."""
+    import array
+    channels = {}
+    for name, curves in _bone_channels(rig).items():
+        keyed = set()
+        for curve in curves:
+            points = curve.keyframe_points
+            co = array.array('f', bytes(8 * len(points)))
+            points.foreach_get('co', co)
+            keyed.update(round(x) for x in co[0::2] if abs(x - round(x)) < 1e-4)
+        channels[name] = (curves, keyed)
+    return channels
 
 
-def authored_pose(rig, frame, sampled, neutral=None):
+def authored_pose(rig, frame, sampled, neutral=None, channels=None):
     """Replace in-between values for bones with no key on a FACS frame.
 
     A bone keyed on only some poses takes values interpolated from its
     neighbouring keys on the others. Those values were never authored, so a
     preview treats the bone as staying at Neutral there (rest on Neutral
     itself). A bone the user has moved by hand since the frame was evaluated
-    keeps its live pose.
+    keeps its live pose. Pass ``channels`` from ``bone_channels`` when
+    sampling many frames.
     """
     from mathutils import Matrix
     result = dict(sampled)
-    for name, curves in _bone_channels(rig).items():
-        if name not in result or any(_keyed(curve, frame) for curve in curves):
+    for name, (curves, keyed) in (channels or bone_channels(rig)).items():
+        if name not in result or frame in keyed:
             continue
         bone = rig.pose.bones.get(name)
         if bone is None:

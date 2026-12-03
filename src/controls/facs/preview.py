@@ -50,7 +50,8 @@ def redact_pose_name(context=None):
     wm=getattr(context,'window_manager',None)
     if wm and any(w.screen and (w.screen.is_animation_playing or getattr(w.screen,'is_scrubbing',False)) for w in wm.windows):return True
     from ... import pose_preview
-    return pose_preview.running() or _timeline_busy(time.monotonic())
+    # Mix Poses stays on the current frame, so its reference still applies.
+    return (pose_preview.running() and pose_preview.active_preview()!='MIX') or _timeline_busy(time.monotonic())
 
 
 def _notify_title_state(hidden=None):
