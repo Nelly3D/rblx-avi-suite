@@ -1,5 +1,5 @@
 """One compact sidebar, shared inputs, and export-only metadata policy."""
-import bpy,re,sys
+import bpy,os,re,sys
 from bpy.props import EnumProperty
 
 TAB_ITEMS=[('MODEL','Model','Body regions and object groups'),('RIG','Rig','Controls and bone mapping'),('FACE','Face','FACS poses and reference'),('EXPORT','Export','FBX and texture conversion')]
@@ -293,8 +293,6 @@ class RBXSUITE_PT_face(bpy.types.Panel):
         pose_preview.draw(l,context)
         from . import pose_mix
         pose_mix.draw(l,context)
-        from . import lip_sync
-        lip_sync.draw(l,context)
 
 def _marker_menu_action(context):
     """The rig Action the FACS marker toggle applies to, or None to hide it."""
@@ -415,7 +413,17 @@ def header_icon(icon):
     def draw_header(self,context):self.layout.label(text='',icon=icon)
     return draw_header
 
+def _remove_rhubarb_download():
+    # Lip sync was removed in 2.31.43; delete the Rhubarb copy it downloaded (about 170 MB unpacked).
+    import shutil
+    try:
+        folder=bpy.utils.extension_path_user(__package__,path='rhubarb')
+    except (ValueError,RuntimeError):
+        return
+    if os.path.isdir(folder):shutil.rmtree(folder,ignore_errors=True)
+
 def register():
+    _remove_rhubarb_download()
     for cls,icon in ((RBXSUITE_PT_main,'EXPORT'),(RBXSUITE_PT_rig,'ARMATURE_DATA'),(RBXSUITE_PT_face,'ACTION')):
         cls.draw_header=header_icon(icon)
     for cls in CLASSES:bpy.utils.register_class(cls)
@@ -432,8 +440,8 @@ def register():
         set=lambda scene,value:setattr(scene,'rbx_suite_uv','SINGLE' if value else 'KEEP'))
     bpy.types.Scene.rbx_export_caps=bpy.props.BoolProperty(name='Generate Caps',default=True,
         description='Close body-part cuts using classic-clothing cap UVs; disable to export without generated caps')
-    from . import region_tools,rigging_tools,pose_preview,pose_mix,lip_sync,custom_shapes,attachments,caging
-    region_tools.register();rigging_tools.register();pose_preview.register();pose_mix.register();lip_sync.register();custom_shapes.register();attachments.register();caging.register()
+    from . import region_tools,rigging_tools,pose_preview,pose_mix,custom_shapes,attachments,caging
+    region_tools.register();rigging_tools.register();pose_preview.register();pose_mix.register();custom_shapes.register();attachments.register();caging.register()
     bpy.types.Scene.rbx_face_root_override=bpy.props.StringProperty(name='Face Root Joint',description='Optional reference bone from the Export rig; leave empty for automatic detection')
     from . import pose_mirror
     pose_mirror.register()
@@ -449,8 +457,8 @@ def unregister():
     pose_mirror.unregister()
     from . import face_bone_count
     face_bone_count.unregister()
-    from . import rigging_tools,pose_preview,pose_mix,lip_sync,custom_shapes,attachments,caging
-    caging.unregister();attachments.unregister();custom_shapes.unregister();lip_sync.unregister();pose_mix.unregister();pose_preview.unregister();rigging_tools.unregister()
+    from . import rigging_tools,pose_preview,pose_mix,custom_shapes,attachments,caging
+    caging.unregister();attachments.unregister();custom_shapes.unregister();pose_mix.unregister();pose_preview.unregister();rigging_tools.unregister()
     if hasattr(bpy.types.Scene,'rbx_face_root_override'):del bpy.types.Scene.rbx_face_root_override
     from . import region_tools
     region_tools.unregister()
