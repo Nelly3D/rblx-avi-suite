@@ -172,14 +172,15 @@ def draw_rows(column, rows, sliders, mapped, heading=None):
 class RBXSUITE_PT_pose_mix_tab(bpy.types.Panel):
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
-    bl_category = 'Mix Poses'
+    bl_category = 'Tool'
     bl_label = 'Mix Poses'
     bl_options = {'HIDE_HEADER'}
+    bl_order = 0
 
     @classmethod
     def poll(cls, context):
-        import os
-        return os.environ.get('MIXMOCK') == 'sidetab'
+        # Only in the Mix Poses window (a Properties editor on its Tool tab).
+        return context.space_data is not None and context.space_data.type == 'PROPERTIES'
 
     def draw(self, context):
         from . import pose_preview
@@ -201,9 +202,34 @@ class RBXSUITE_PT_pose_mix_tab(bpy.types.Panel):
             draw_rows(flow.column(), tab_rows(section), sliders, mapped, heading=section)
 
 
+class RBXSUITE_OT_pose_mix_window(bpy.types.Operator):
+    bl_idname = 'rbx_suite.pose_mix_window'
+    bl_label = 'Open Mix Window'
+    bl_description = 'Open every Mix Poses slider in its own window'
+    bl_options = {'INTERNAL'}
+
+    def execute(self, context):
+        before = set(context.window_manager.windows)
+        bpy.ops.wm.window_new()
+        window = next(w for w in context.window_manager.windows if w not in before)
+        area = window.screen.areas[0]
+        area.type = 'PROPERTIES'
+        space = area.spaces.active
+        space.context = 'TOOL'
+        space.show_region_header = False
+        for name in dir(space):
+            if name.startswith('show_properties_') and name != 'show_properties_tool':
+                setattr(space, name, False)
+        return {'FINISHED'}
+
+
 def draw(layout, context):
     import os
-    if os.environ.get('MIXMOCK') == 'sidetab':
+    if os.environ.get('MIXMOCK') == 'window':
+        header, body = layout.panel('suite_pose_mix', default_closed=True)
+        header.label(text='Mix Poses')
+        if body is not None:
+            body.operator('rbx_suite.pose_mix_window', icon='WINDOW')
         return
     from . import pose_preview
     from .controls.facs.pose_list import GROUP_POSES, pose_label
@@ -336,7 +362,7 @@ class RBXSUITE_OT_pose_mix_add(bpy.types.Operator):
         return {'FINISHED'}
 
 
-CLASSES = (RBXSUITE_PT_pose_mix_tab, RBXSUITE_PG_pose_mix_item, RBXSUITE_UL_pose_mix, RBXSUITE_OT_pose_mix_add, RBXSUITE_OT_pose_mix_start, RBXSUITE_OT_pose_mix_stop, RBXSUITE_OT_pose_mix_reset)
+CLASSES = (RBXSUITE_PT_pose_mix_tab, RBXSUITE_OT_pose_mix_window, RBXSUITE_PG_pose_mix_item, RBXSUITE_UL_pose_mix, RBXSUITE_OT_pose_mix_add, RBXSUITE_OT_pose_mix_start, RBXSUITE_OT_pose_mix_stop, RBXSUITE_OT_pose_mix_reset)
 
 
 def register():
