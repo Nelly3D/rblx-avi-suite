@@ -49,7 +49,7 @@ class PoseSampler:
     so sampling can be spread over timer ticks without the viewport showing it.
     """
 
-    def __init__(self, context, rig, requested, resolve_follow=True):
+    def __init__(self, context, rig, requested):
         from . import pose_preview
         from .facs_keys import bone_channels
         scene = context.scene
@@ -61,11 +61,10 @@ class PoseSampler:
             raise ValueError('Map a Neutral pose before playing Check Face')
         self.requested = set(requested)
         self.rig = rig
-        self.resolve_follow = resolve_follow
         self.neutral_frame = frames['Neutral']
         self.queue = [(None, self.neutral_frame)] + [
             (split_name(key), frame) for key, frame in frames.items() if split_name(key) <= self.requested]
-        self.helpers = pose_preview.follow_helpers(rig, {p.name for p in rig.pose.bones}) if resolve_follow else []
+        self.helpers = pose_preview.follow_helpers(rig, {p.name for p in rig.pose.bones})
         self.channels = bone_channels(rig)
         self.neutral = None
         self.poses = {}
@@ -77,11 +76,10 @@ class PoseSampler:
     def _sample(self):
         from . import pose_preview
         result = pose_preview.pose(self.rig)
-        if self.resolve_follow:
-            # Resolve the driven follow constraints at each authored pose, then
-            # interpolate those transforms with the same weights as the facial bones.
-            for bone, matrix in pose_preview.resolved_follow_pose(self.rig, self.helpers).items():
-                result[bone] = (matrix, result[bone][1])
+        # Resolve the driven follow constraints at each authored pose, then
+        # interpolate those transforms with the same weights as the facial bones.
+        for bone, matrix in pose_preview.resolved_follow_pose(self.rig, self.helpers).items():
+            result[bone] = (matrix, result[bone][1])
         return result
 
     def step(self, context, budget=None):
@@ -111,14 +109,9 @@ class PoseSampler:
         return build_poses(self.neutral, self.poses, self.requested)
 
 
-def prepare_poses(context, rig, requested, resolve_follow=True):
-    """Sample the rig's mapped FACS poses as deltas from Neutral.
-
-    With ``resolve_follow`` the follow mechanism bones are sampled as posed
-    (for live previews that mute their constraints); without it they are left
-    to the rig's own drivers, which suits baking keys onto the controls.
-    """
-    sampler = PoseSampler(context, rig, requested, resolve_follow)
+def prepare_poses(context, rig, requested):
+    """Sample the rig's mapped FACS poses as deltas from Neutral."""
+    sampler = PoseSampler(context, rig, requested)
     sampler.step(context)
     return sampler.build()
 
