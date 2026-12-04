@@ -166,13 +166,26 @@ def draw(layout, context):
     column = body.column()
     column.enabled = active in (None, 'MIX')
     column.use_property_split = False
-    raised = [name for name in all_poses() if getattr(sliders, name) > 0]
-    if raised:
+    import os
+    picked = os.environ.get('MIXMOCK') == 'pick'
+    raised = [name for name in all_poses() if getattr(sliders, name) > 0 or (picked and name in _picked)]
+    if raised and os.environ.get('MIXMOCK') != 'list':
         box = column.box().column(align=True)
         box.label(text='In Mix')
         for name in raised:
-            box.prop(sliders, name, text=pose_label(name), slider=True)
+            line = box.row(align=True)
+            line.prop(sliders, name, text=pose_label(name), slider=True)
+            if picked:
+                line.operator('rbx_suite.pose_mix_reset', text='', icon='X')
+    import os
+    mode = os.environ.get('MIXMOCK', 'tabs')
     wm = context.window_manager
+    if mode == 'list':
+        column.template_list('RBXSUITE_UL_pose_mix', '', wm, 'rbx_pose_mix_items', wm, 'rbx_pose_mix_index', rows=8)
+        return
+    if mode == 'pick':
+        column.operator('rbx_suite.pose_mix_add', text='Add Pose to Mix', icon='ADD')
+        return
     for names in (SECTIONS[:3], SECTIONS[3:]):
         tabs = column.row(align=True)
         for tab in names:
@@ -207,7 +220,62 @@ class RBXSUITE_PG_pose_mix(bpy.types.PropertyGroup):
     pass
 
 
-CLASSES = (RBXSUITE_OT_pose_mix_start, RBXSUITE_OT_pose_mix_stop, RBXSUITE_OT_pose_mix_reset)
+_picked = []
+
+
+class RBXSUITE_PG_pose_mix_item(bpy.types.PropertyGroup):
+    pass
+
+
+class RBXSUITE_UL_pose_mix(bpy.types.UIList):
+    def draw_item(self, context, layout, data, item, icon, active_data, active_property, index):
+        from .controls.facs.pose_list import pose_label
+        if item.name.startswith('#'):
+            layout.label(text=item.name[1:])
+            return
+        layout.prop(context.window_manager.rbx_pose_mix, item.name, text=pose_label(item.name), slider=True)
+
+    def filter_items(self, context, data, propname):
+        from .controls.facs.pose_list import pose_label
+        items = getattr(data, propname)
+        text = self.filter_name.lower().replace(' ', '')
+        flags = [self.bitflag_filter_item if not text or (not it.name.startswith('#') and text in it.name.lower())
+                 else 0 for it in items]
+        return flags, []
+
+
+def _pose_search(self, context):
+    from .controls.facs.pose_list import pose_label
+    return [(name, f'{section}: {pose_label(name)}', '') for section in SECTIONS
+            for name in __import__('bl_ext.user_default.roblox_avatar_suite.controls.facs.pose_list', fromlist=['x']).GROUP_POSES[section.lower()]]
+
+
+_search_cache = []
+
+
+def _pose_search_items(self, context):
+    _search_cache[:] = _pose_search(self, context)
+    return _search_cache
+
+
+class RBXSUITE_OT_pose_mix_add(bpy.types.Operator):
+    bl_idname = 'rbx_suite.pose_mix_add'
+    bl_label = 'Add Pose to Mix'
+    bl_property = 'pose'
+    bl_options = {'INTERNAL'}
+    pose: EnumProperty(items=_pose_search_items)
+
+    def invoke(self, context, event):
+        context.window_manager.invoke_search_popup(self)
+        return {'RUNNING_MODAL'}
+
+    def execute(self, context):
+        if self.pose not in _picked:
+            _picked.append(self.pose)
+        return {'FINISHED'}
+
+
+CLASSES = (RBXSUITE_PG_pose_mix_item, RBXSUITE_UL_pose_mix, RBXSUITE_OT_pose_mix_add, RBXSUITE_OT_pose_mix_start, RBXSUITE_OT_pose_mix_stop, RBXSUITE_OT_pose_mix_reset)
 
 
 def register():
@@ -223,6 +291,8 @@ def register():
     bpy.types.WindowManager.rbx_pose_mix_tab = EnumProperty(
         name='Category', description='Which group of poses to show sliders for',
         items=_tab_items, options={'SKIP_SAVE'})
+    bpy.types.WindowManager.rbx_pose_mix_items = bpy.props.CollectionProperty(type=RBXSUITE_PG_pose_mix_item, options={'SKIP_SAVE'})
+    bpy.types.WindowManager.rbx_pose_mix_index = bpy.props.IntProperty(options={'SKIP_SAVE'})
 
 
 def unregister():
