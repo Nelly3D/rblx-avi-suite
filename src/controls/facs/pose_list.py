@@ -449,8 +449,76 @@ def draw(layout, context):
 
 
 
+_jump_items = []
+
+
+def jump_choices(self, context):
+    # Blender needs the strings kept alive while the search is open.
+    global _jump_items
+    _jump_items = [(str(index), row.name, f'Frame {row.frame}', index)
+                   for index, row in enumerate(context.window_manager.roblox_facs_rows)]
+    return _jump_items or [('NONE', 'No poses', '', 0)]
+
+
+class ROBLOXFACS_OT_jump_to_pose(bpy.types.Operator):
+    """Search FACS poses by name and move the playhead to that pose's frame"""
+    bl_idname = 'roblox_facs.jump_to_pose'
+    bl_label = 'Jump to Pose'
+    bl_property = 'pose'
+    bl_options = {'REGISTER'}
+
+    pose: bpy.props.EnumProperty(name='Pose', items=jump_choices)
+
+    @classmethod
+    def poll(cls, context):
+        return context.scene is not None and active(context) is not None
+
+    def invoke(self, context, event):
+        refresh(context)
+        if not context.window_manager.roblox_facs_rows:
+            self.report({'INFO'}, 'No FACS poses yet')
+            return {'CANCELLED'}
+        context.window_manager.invoke_search_popup(self)
+        return {'RUNNING_MODAL'}
+
+    def execute(self, context):
+        if self.pose == 'NONE':
+            return {'CANCELLED'}
+        rows = context.window_manager.roblox_facs_rows
+        index = int(self.pose)
+        if not 0 <= index < len(rows):
+            return {'CANCELLED'}
+        context.scene.frame_set(rows[index].frame)
+        return {'FINISHED'}
+
+
+# Shift+F is free in these editors in Blender's default keymap.
+JUMP_KEYMAPS = (('Pose', 'EMPTY', 'WINDOW'), ('Object Mode', 'EMPTY', 'WINDOW'),
+                ('Dopesheet', 'DOPESHEET_EDITOR', 'WINDOW'), ('Graph Editor', 'GRAPH_EDITOR', 'WINDOW'))
+_keymap_items = []
+
+
+def register_keymaps():
+    keyconfig = bpy.context.window_manager.keyconfigs.addon
+    if keyconfig is None:
+        return
+    for name, space, region in JUMP_KEYMAPS:
+        keymap = keyconfig.keymaps.new(name=name, space_type=space, region_type=region)
+        item = keymap.keymap_items.new(ROBLOXFACS_OT_jump_to_pose.bl_idname, 'F', 'PRESS', shift=True)
+        _keymap_items.append((keymap, item))
+
+
+def unregister_keymaps():
+    for keymap, item in _keymap_items:
+        try:
+            keymap.keymap_items.remove(item)
+        except (ReferenceError, RuntimeError):
+            pass
+    _keymap_items.clear()
+
+
 classes = (ROBLOXFACS_PG_pose_row, ROBLOXFACS_UL_poses, ROBLOXFACS_OT_select_combination,
-           ROBLOXFACS_PT_add_combination, ROBLOXFACS_OT_manage_poses)
+           ROBLOXFACS_PT_add_combination, ROBLOXFACS_OT_manage_poses, ROBLOXFACS_OT_jump_to_pose)
 
 
 def register(poses):
@@ -466,10 +534,12 @@ def register(poses):
     bpy.types.WindowManager.roblox_facs_row_index = bpy.props.IntProperty(
         min=-1, options={'SKIP_SAVE'}, get=playhead_pose_index, set=select_pose_frame)
     bpy.app.timers.register(tick, first_interval=0.1, persistent=True)
+    register_keymaps()
 
 
 def unregister():
     global _signature
+    unregister_keymaps()
     if bpy.app.timers.is_registered(tick):
         bpy.app.timers.unregister(tick)
     for name in ('roblox_facs_rows', 'roblox_facs_row_index'):
