@@ -11,9 +11,35 @@ rig back.
 import re
 
 import bpy
-from bpy.props import FloatProperty, PointerProperty
+from bpy.props import EnumProperty, FloatProperty, PointerProperty
 
 SECTIONS = ('Mouth', 'Nose', 'Eyes', 'Brows', 'Tongue', 'Jaw')
+_tab_cache = []
+
+
+def tab_rows(tab):
+    """Rows for one tab: a Left/Right pair shares a row as (label, left, right)."""
+    from .controls.facs.pose_list import GROUP_POSES, pose_label
+    names = GROUP_POSES[tab.lower()]
+    rows = []
+    for name in names:
+        if name.startswith('Right') and 'Left' + name[5:] in names:
+            continue
+        if name.startswith('Left') and 'Right' + name[4:] in names:
+            rows.append((pose_label(name[4:]), name, 'Right' + name[4:]))
+        elif name == 'MouthLeft':
+            rows.append(('Mouth Sideways', name, 'MouthRight'))
+        elif name != 'MouthRight':
+            rows.append((pose_label(name), name, None))
+    # Paired rows first, under one Left/Right heading.
+    return [row for row in rows if row[2]] + [row for row in rows if not row[2]]
+
+
+def _tab_items(self, context):
+    """Category tabs with the same icons as Add Poses; kept alive for Blender."""
+    _tab_cache[:] = [(name.upper(), name, f'Show the {name} sliders', 0, index)
+                     for index, name in enumerate(SECTIONS)]
+    return _tab_cache
 
 
 def pose_names(context):
@@ -119,7 +145,6 @@ class RBXSUITE_OT_pose_mix_reset(bpy.types.Operator):
 
 def draw(layout, context):
     from . import pose_preview
-    from .controls.facs.descriptions import icon_value
     from .controls.facs.pose_list import GROUP_POSES, pose_label
     header, body = layout.panel('suite_pose_mix', default_closed=True)
     header.label(text='Mix Poses')
@@ -141,16 +166,41 @@ def draw(layout, context):
     column = body.column()
     column.enabled = active in (None, 'MIX')
     column.use_property_split = False
-    for section in SECTIONS:
-        head, poses = column.panel('suite_pose_mix_' + section.lower(), default_closed=section != 'Mouth')
-        head.label(text=section, icon_value=icon_value(section.lower()))
-        if poses is None:
-            continue
-        group = poses.column(align=True)
-        for name in GROUP_POSES[section.lower()]:
+    raised = [name for name in all_poses() if getattr(sliders, name) > 0]
+    if raised:
+        box = column.box().column(align=True)
+        box.label(text='In Mix')
+        for name in raised:
+            box.prop(sliders, name, text=pose_label(name), slider=True)
+    wm = context.window_manager
+    for names in (SECTIONS[:3], SECTIONS[3:]):
+        tabs = column.row(align=True)
+        for tab in names:
+            tabs.prop_enum(wm, 'rbx_pose_mix_tab', tab.upper())
+    tab = next(name for name in SECTIONS if name.upper() == wm.rbx_pose_mix_tab)
+    rows = tab_rows(tab)
+    if any(second for _, _, second in rows):
+        split = column.split(factor=.5)
+        split.label()
+        sides = split.row(align=True)
+        for side in ('Left', 'Right'):
+            cell = sides.row()
+            cell.alignment = 'CENTER'
+            cell.label(text=side)
+    group = column.column(align=True)
+    for label, first, second in rows:
+        if second is None:
             line = group.row(align=True)
-            line.enabled = name in mapped
-            line.prop(sliders, name, text=pose_label(name), slider=True)
+            line.enabled = first in mapped
+            line.prop(sliders, first, text=label, slider=True)
+            continue
+        split = group.split(factor=.5, align=True)
+        split.label(text=label)
+        pair = split.row(align=True)
+        for name in (first, second):
+            cell = pair.row(align=True)
+            cell.enabled = name in mapped
+            cell.prop(sliders, name, text='', slider=True)
 
 
 class RBXSUITE_PG_pose_mix(bpy.types.PropertyGroup):
@@ -170,9 +220,14 @@ def register():
     for cls in CLASSES:
         bpy.utils.register_class(cls)
     bpy.types.WindowManager.rbx_pose_mix = PointerProperty(type=RBXSUITE_PG_pose_mix, options={'SKIP_SAVE'})
+    bpy.types.WindowManager.rbx_pose_mix_tab = EnumProperty(
+        name='Category', description='Which group of poses to show sliders for',
+        items=_tab_items, options={'SKIP_SAVE'})
 
 
 def unregister():
+    if hasattr(bpy.types.WindowManager, 'rbx_pose_mix_tab'):
+        del bpy.types.WindowManager.rbx_pose_mix_tab
     if hasattr(bpy.types.WindowManager, 'rbx_pose_mix'):
         del bpy.types.WindowManager.rbx_pose_mix
     for cls in (*reversed(CLASSES), RBXSUITE_PG_pose_mix):
