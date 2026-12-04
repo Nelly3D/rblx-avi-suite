@@ -445,6 +445,8 @@ def register():
     bpy.types.Scene.rbx_face_root_override=bpy.props.StringProperty(name='Face Root Joint',description='Optional reference bone from the Export rig; leave empty for automatic detection')
     from . import pose_mirror
     pose_mirror.register()
+    from . import viewport_text
+    viewport_text.register()
     from . import face_bone_count
     face_bone_count.register()
     register_marker_menu()
@@ -457,6 +459,8 @@ def unregister():
     pose_mirror.unregister()
     from . import face_bone_count
     face_bone_count.unregister()
+    from . import viewport_text
+    viewport_text.unregister()
     from . import rigging_tools,pose_preview,pose_mix,custom_shapes,attachments,caging
     caging.unregister();attachments.unregister();custom_shapes.unregister();pose_mix.unregister();pose_preview.unregister();rigging_tools.unregister()
     if hasattr(bpy.types.Scene,'rbx_face_root_override'):del bpy.types.Scene.rbx_face_root_override
