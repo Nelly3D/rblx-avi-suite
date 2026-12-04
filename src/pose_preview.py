@@ -131,6 +131,8 @@ def start_check_face(context, name):
         for prop,value in properties.items():
             p[prop]=value
     scene.tool_settings.use_keyframe_insert_auto=False
+    # The slider's range follows the open clip so it reads in seconds.
+    bpy.types.Scene.rbx_check_face_position=position_property(prepared[1])
     if not bpy.app.background:
         _draw=bpy.types.SpaceView3D.draw_handler_add(banner,(),'WINDOW','POST_PIXEL')
     step(0)
@@ -569,13 +571,19 @@ def set_clip_paused(state,paused,refresh=True):
 
 def clip_position(scene):
     if _state and 'clip' in _state and _state['scene']==scene:
-        return 100.*_state['position']/_state['clip'][1]
+        return _state['position']
     return 0.
 
 
 def set_clip_position(scene,value):
     if _state and 'clip' in _state and _state['scene']==scene:
-        seek_clip(value*.01*_state['clip'][1])
+        seek_clip(value)
+
+
+def position_property(duration=1.):
+    return FloatProperty(name='Position',description='Scrub the facial animation and pause at this time',
+                         default=0,min=0,max=max(.01,duration),precision=4,unit='TIME_ABSOLUTE',
+                         get=clip_position,set=set_clip_position,options={'SKIP_SAVE'})
 
 
 def seek_clip(position):
@@ -598,6 +606,11 @@ class RBXSUITE_OT_clip_control(bpy.types.Operator):
     bl_description='Pause or resume playback; arrows jump to the nearest distinct peak expression, skipping transitions and repeated poses'
     command:EnumProperty(items=[('PREVIOUS','Previous',''),('PAUSE','Pause / Resume',''),('NEXT','Next','')])
     @classmethod
+    def description(cls,context,properties):
+        if properties.command=='PREVIOUS':return 'Go back to the previous pose in the facial animation'
+        if properties.command=='NEXT':return 'Go to the next pose in the facial animation'
+        return 'Resume playing the facial animation' if _state and _state.get('paused') else 'Pause the facial animation'
+    @classmethod
     def poll(cls,context):
         return bool(_state and 'clip' in _state and _state['scene']==context.scene)
     def execute(self,context):
@@ -616,6 +629,13 @@ class RBXSUITE_OT_face_preview(bpy.types.Operator):
     bl_description='Preview facial animation without changing keys; Space or Esc restores the pose'
     clip:EnumProperty(items=[('CURRENT','Current Pose',''),('CAMERA','Camera','')]+[(name,name,'') for name in CLIPS],
                       default='CURRENT',options={'SKIP_SAVE'})
+    pose:EnumProperty(items=[('NONE','Play',''),('FIRST','First Pose',''),('LAST','Last Pose','')],default='NONE',options={'SKIP_SAVE'})
+    @classmethod
+    def description(cls,context,properties):
+        if properties.pose=='FIRST':return 'Open the facial animation paused on its first pose'
+        if properties.pose=='LAST':return 'Open the facial animation paused on its last pose'
+        if properties.clip in CLIPS:return 'Stop the facial animation and restore the pose' if active_preview()==properties.clip else 'Play the chosen facial animation without changing keys; Space or Esc stops'
+        return cls.bl_description
     def execute(self,context):
         if running():
             if self.clip!=active_preview():
@@ -637,9 +657,14 @@ class RBXSUITE_OT_face_preview(bpy.types.Operator):
                 if missing:
                     self.report({'WARNING'},'Missing or unkeyed FACS poses: '+', '.join(missing))
         except Exception as exc:stop();self.report({'ERROR'},str(exc));return {'CANCELLED'}
-        if bpy.app.background:return {'FINISHED'}
-        _state['timer']=context.window_manager.event_timer_add(1/30,window=context.window)
-        context.window_manager.modal_handler_add(self);return {'RUNNING_MODAL'}
+        if not bpy.app.background:
+            _state['timer']=context.window_manager.event_timer_add(1/30,window=context.window)
+            context.window_manager.modal_handler_add(self)
+        if self.pose!='NONE' and 'clip' in _state:
+            peaks=_state['peaks']
+            seek_clip(peaks[0] if self.pose=='FIRST' else peaks[-1])
+            refresh_influences(_state)
+        return {'FINISHED'} if bpy.app.background else {'RUNNING_MODAL'}
     def modal(self,context,event):
         if not running():return {'FINISHED'}
         if context.scene!=_state['scene'] or context.scene.rbc_armature!=_state['rig'] or context.scene.rbc_armature.mode=='EDIT':stop();return {'CANCELLED'}
@@ -694,6 +719,9 @@ def draw(layout,context):
         row.prop(s,'rbx_face_preview_pause',text='Pause Between Loops')
         settings.prop(s,'rbx_face_preview_ease_in',text='Ease In',slider=True)
         settings.prop(s,'rbx_face_preview_ease_out',text='Ease Out',slider=True)
+    header,clips=preview.panel('suite_check_face',default_closed=True)
+    header.label(text='Facial Animation')
+    if clips:draw_clips(clips,context,active)
     header,camera=preview.panel('suite_camera_preview',default_closed=True)
     header.label(text='Camera')
     if camera:
@@ -707,44 +735,48 @@ def draw(layout,context):
         camera.prop(s,'rbx_camera_strength',text='Strength',slider=True)
         camera.prop(s,'rbx_camera_smoothing',text='Smoothing',slider=True)
         camera.prop(s,'rbx_camera_swap',text='Swap Left and Right')
-    header,clips=preview.panel('suite_check_face',default_closed=True)
-    header.label(text='Facial Animation')
-    if clips:
-        settings=clips.column()
-        settings.enabled=not current
-        row=settings.row(align=True)
-        row.alignment='LEFT'
-        row.use_property_split=False
-        row.prop(context.scene,'rbx_check_face_loop',text='Loop')
-        speed=settings.row(align=True)
-        speed.label(text='Playback Speed')
-        speed.prop(context.scene,'rbx_check_face_speed',text='')
-        for name in CLIPS:
-            playing=active==name
-            row=clips.row()
-            row.enabled=active is None or playing
-            row.operator('rbx_suite.face_preview',text=f'Stop {name}' if playing else name,
-                         icon='PAUSE' if playing else 'PLAY',depress=playing).clip=name
-        if _state and 'clip' in _state:
-            row=clips.row(align=True)
-            from .check_face import next_peak
-            back=row.row(align=True)
-            back.enabled=next_peak(_state['clip'],_state['peaks'],_state['position'],False) is not None
-            back.operator('rbx_suite.clip_control',text='',icon='PREV_KEYFRAME').command='PREVIOUS'
-            paused=_state['paused']
-            row.operator('rbx_suite.clip_control',text='Resume' if paused else 'Pause',
-                         icon='PLAY' if paused else 'PAUSE').command='PAUSE'
-            forward=row.row(align=True)
-            forward.enabled=next_peak(_state['clip'],_state['peaks'],_state['position'],True) is not None
-            forward.operator('rbx_suite.clip_control',text='',icon='NEXT_KEYFRAME').command='NEXT'
-            clips.prop(context.scene,'rbx_check_face_position',text='Position',slider=True)
-            clips.label(text=f"{_state['position']:.2f} / {_state['clip'][1]:.2f} s")
-            overlay=clips.row()
-            overlay.alignment='LEFT'
-            overlay.use_property_split=False
-            overlay.prop(context.scene,'rbx_check_face_overlay',text='FACS Influences')
 
-PROPS={'rbx_camera_strength':FloatProperty(name='Strength',description='Multiplies how strongly your face drives each FACS pose',default=1.,min=.1,max=3.,soft_max=2.),'rbx_camera_smoothing':FloatProperty(name='Smoothing',description='Higher values steady jitter but follow your face more slowly',default=.4,min=0.,max=.9),'rbx_camera_swap':BoolProperty(name='Swap Left and Right',description='Drive the opposite side, like a mirror, if the avatar winks the wrong eye',default=False),'rbx_check_face_overlay':BoolProperty(name='FACS Influences',description='Show FACS names and percentages beneath the viewport statistics only while facial animation is paused',default=True,update=lambda self,context:redraw()),'rbx_check_face_speed':FloatProperty(name='Speed',description='Facial animation playback multiplier; 1 is normal speed',default=1.,min=.1,max=4.),'rbx_check_face_position':FloatProperty(name='Position',description='Scrub the facial animation and pause at this position',default=0,min=0,max=100,get=clip_position,set=set_clip_position,options={'SKIP_SAVE'}),'rbx_check_face_influences':CollectionProperty(type=RBXSUITE_PG_face_influence,options={'SKIP_SAVE'}),'rbx_check_face_influence_index':IntProperty(options={'SKIP_SAVE'}),'rbx_check_face_loop':BoolProperty(name='Loop',description='Repeat the facial test clip until stopped',default=False),'rbx_face_preview_hold':FloatProperty(name='Hold Pose',description='Seconds to hold the current face pose before returning or starting the next cycle; independent of playback speed',default=0,min=0,max=30,subtype='TIME'),'rbx_face_preview_pause':FloatProperty(name='Loop Pause',description='Seconds to hold after each complete loop; bounce holds the neutral pose',default=0,min=0,max=30,subtype='TIME'),'rbx_face_preview_bounce':BoolProperty(default=False),'rbx_face_preview_loop':BoolProperty(default=True),'rbx_face_preview_speed':FloatProperty(default=1,min=.1,max=4),'rbx_face_preview_ease_in':FloatProperty(name='Ease In',description='Slow start strength; zero gives a linear start',default=1,min=0,max=1),'rbx_face_preview_ease_out':FloatProperty(name='Ease Out',description='Slow finish strength; zero gives a linear finish',default=1,min=0,max=1)}
+
+def draw_clips(layout,context,active):
+    from .check_face import next_peak
+    s=context.scene
+    layout=layout.column()
+    layout.use_property_split=False
+    layout.enabled=active is None or active in CLIPS
+    clip=_state.get('clip') if _state else None
+    picker=layout.grid_flow(row_major=True,columns=2,even_columns=True,align=True)
+    picker.enabled=clip is None
+    picker.prop(s,'rbx_check_face_clip',expand=True)
+    row=layout.row(align=True)
+    if clip:
+        back=row.row(align=True)
+        back.enabled=next_peak(clip,_state['peaks'],_state['position'],False) is not None
+        back.operator('rbx_suite.clip_control',text='',icon='PREV_KEYFRAME').command='PREVIOUS'
+        paused=_state['paused']
+        row.operator('rbx_suite.clip_control',text='',icon='PLAY' if paused else 'PAUSE').command='PAUSE'
+        forward=row.row(align=True)
+        forward.enabled=next_peak(clip,_state['peaks'],_state['position'],True) is not None
+        forward.operator('rbx_suite.clip_control',text='',icon='NEXT_KEYFRAME').command='NEXT'
+    else:
+        name=s.rbx_check_face_clip
+        op=row.operator('rbx_suite.face_preview',text='',icon='PREV_KEYFRAME');op.clip=name;op.pose='LAST'
+        row.operator('rbx_suite.face_preview',text='',icon='PLAY').clip=name
+        op=row.operator('rbx_suite.face_preview',text='',icon='NEXT_KEYFRAME');op.clip=name;op.pose='FIRST'
+    scrub=row.row(align=True)
+    scrub.enabled=clip is not None
+    scrub.prop(s,'rbx_check_face_position',text='',slider=True)
+    end=row.row(align=True)
+    end.enabled=clip is not None
+    end.operator('rbx_suite.face_preview',text='',icon='SNAP_FACE').clip=active if clip else s.rbx_check_face_clip
+    row=layout.row(align=True)
+    row.prop(s,'rbx_check_face_loop',text='',icon='LOOP_FORWARDS')
+    row.prop(s,'rbx_check_face_speed',text='Speed')
+    row.prop(s,'rbx_check_face_overlay',text='',icon='HIDE_OFF')
+
+# Two columns: animations on the left, ROM clips on the right.
+CLIP_ORDER=('Expressions','Mouth ROM','Dialogue','Brows ROM','FACS','Eyes ROM')
+
+PROPS={'rbx_camera_strength':FloatProperty(name='Strength',description='Multiplies how strongly your face drives each FACS pose',default=1.,min=.1,max=3.,soft_max=2.),'rbx_camera_smoothing':FloatProperty(name='Smoothing',description='Higher values steady jitter but follow your face more slowly',default=.4,min=0.,max=.9),'rbx_camera_swap':BoolProperty(name='Swap Left and Right',description='Drive the opposite side, like a mirror, if the avatar winks the wrong eye',default=False),'rbx_check_face_overlay':BoolProperty(name='FACS Influences',description='Show FACS names and percentages beneath the viewport statistics only while facial animation is paused',default=True,update=lambda self,context:redraw()),'rbx_check_face_speed':FloatProperty(name='Speed',description='Facial animation playback multiplier; 1 is normal speed',default=1.,min=.1,max=4.),'rbx_check_face_position':position_property(),'rbx_check_face_clip':EnumProperty(name='Facial Animation',description='Facial animation that Play and the pose arrows use',items=[(name,name,'') for name in CLIP_ORDER],default='Expressions'),'rbx_check_face_influences':CollectionProperty(type=RBXSUITE_PG_face_influence,options={'SKIP_SAVE'}),'rbx_check_face_influence_index':IntProperty(options={'SKIP_SAVE'}),'rbx_check_face_loop':BoolProperty(name='Loop',description='Repeat the facial animation until stopped',default=False),'rbx_face_preview_hold':FloatProperty(name='Hold Pose',description='Seconds to hold the current face pose before returning or starting the next cycle; independent of playback speed',default=0,min=0,max=30,subtype='TIME'),'rbx_face_preview_pause':FloatProperty(name='Loop Pause',description='Seconds to hold after each complete loop; bounce holds the neutral pose',default=0,min=0,max=30,subtype='TIME'),'rbx_face_preview_bounce':BoolProperty(default=False),'rbx_face_preview_loop':BoolProperty(default=True),'rbx_face_preview_speed':FloatProperty(default=1,min=.1,max=4),'rbx_face_preview_ease_in':FloatProperty(name='Ease In',description='Slow start strength; zero gives a linear start',default=1,min=0,max=1),'rbx_face_preview_ease_out':FloatProperty(name='Ease Out',description='Slow finish strength; zero gives a linear finish',default=1,min=0,max=1)}
 HANDLERS=('save_pre','load_pre','undo_pre','render_pre','frame_change_pre')
 CLASSES=(RBXSUITE_PG_face_influence,RBXSUITE_OT_clip_control,RBXSUITE_OT_face_preview,RBXSUITE_OT_camera_page)
 
