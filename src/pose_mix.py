@@ -143,7 +143,68 @@ class RBXSUITE_OT_pose_mix_reset(bpy.types.Operator):
         return {'FINISHED'}
 
 
+def draw_rows(column, rows, sliders, mapped, heading=None):
+    if any(second for _, _, second in rows) or heading:
+        split = column.split(factor=.5)
+        split.label(text=heading or '')
+        if any(second for _, _, second in rows):
+            sides = split.row(align=True)
+            for side in ('Left', 'Right'):
+                cell = sides.row()
+                cell.alignment = 'CENTER'
+                cell.label(text=side)
+    group = column.column(align=True)
+    for label, first, second in rows:
+        if second is None:
+            line = group.row(align=True)
+            line.enabled = first in mapped
+            line.prop(sliders, first, text=label, slider=True)
+            continue
+        split = group.split(factor=.5, align=True)
+        split.label(text=label)
+        pair = split.row(align=True)
+        for name in (first, second):
+            cell = pair.row(align=True)
+            cell.enabled = name in mapped
+            cell.prop(sliders, name, text='', slider=True)
+
+
+class RBXSUITE_PT_pose_mix_tab(bpy.types.Panel):
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = 'Mix Poses'
+    bl_label = 'Mix Poses'
+    bl_options = {'HIDE_HEADER'}
+
+    @classmethod
+    def poll(cls, context):
+        import os
+        return os.environ.get('MIXMOCK') == 'sidetab'
+
+    def draw(self, context):
+        from . import pose_preview
+        layout = self.layout
+        active = pose_preview.active_preview()
+        row = layout.row(align=True)
+        if active == 'MIX':
+            row.operator('rbx_suite.pose_mix_stop', icon='PAUSE', depress=True)
+        elif any(weights(context).values()):
+            row.operator('rbx_suite.pose_mix_start', icon='PLAY')
+        else:
+            row.label(text='Raise a slider to preview')
+        row.operator('rbx_suite.pose_mix_reset', text='', icon='LOOP_BACK')
+        sliders = context.window_manager.rbx_pose_mix
+        mapped = set(pose_names(context))
+        flow = layout.grid_flow(columns=0, even_columns=True, row_major=True)
+        flow.enabled = active in (None, 'MIX')
+        for section in SECTIONS:
+            draw_rows(flow.column(), tab_rows(section), sliders, mapped, heading=section)
+
+
 def draw(layout, context):
+    import os
+    if os.environ.get('MIXMOCK') == 'sidetab':
+        return
     from . import pose_preview
     from .controls.facs.pose_list import GROUP_POSES, pose_label
     header, body = layout.panel('suite_pose_mix', default_closed=True)
@@ -275,7 +336,7 @@ class RBXSUITE_OT_pose_mix_add(bpy.types.Operator):
         return {'FINISHED'}
 
 
-CLASSES = (RBXSUITE_PG_pose_mix_item, RBXSUITE_UL_pose_mix, RBXSUITE_OT_pose_mix_add, RBXSUITE_OT_pose_mix_start, RBXSUITE_OT_pose_mix_stop, RBXSUITE_OT_pose_mix_reset)
+CLASSES = (RBXSUITE_PT_pose_mix_tab, RBXSUITE_PG_pose_mix_item, RBXSUITE_UL_pose_mix, RBXSUITE_OT_pose_mix_add, RBXSUITE_OT_pose_mix_start, RBXSUITE_OT_pose_mix_stop, RBXSUITE_OT_pose_mix_reset)
 
 
 def register():
