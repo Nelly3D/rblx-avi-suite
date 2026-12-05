@@ -4,9 +4,10 @@
 Save your project, disable the current suite, restart Blender, then install
 roblox_avatar_suite-2.5.5.zip with Preferences > Add-ons > Install from Disk.
 Keep the old separate add-ons disabled. The six top-level N > Roblox panels are
-ordered Rigging, FACS, Attachments, Caging, Object Groups, Export Avatar.
-Each has a panel icon. Choose Body and Rig in Export Avatar; Body auto-detects
-its bound rig. Existing body-face assignments and FACS definitions are reused.
+ordered Rigging, FACS, Attachments, Caging, Body, Export Avatar.
+Each has a panel icon. Choose the Body in the Body panel (which also holds
+Body Parts and the Triangles meter) and the Rig in Export Avatar; Body
+auto-detects its bound rig. Existing body-face assignments and FACS definitions are reused.
 
 ## Reference examples: memory and transparency (2.5.0)
 The examples still use prepared 24-fps frames. Standard sidebar image widgets do

@@ -14,7 +14,7 @@ def selected_pair(context):
     rig=selected_rig(context)
     mesh=getattr(context.scene,'rbx_avatar_source',None) or (rig.rbc_facs_body if rig else None)
     if not rig or not rig.get('rbc_manifest'):raise ValueError('Choose a rig with generated controls.')
-    if not mesh:raise ValueError('Choose the body mesh in Export Avatar.')
+    if not mesh:raise ValueError('Choose the body mesh in the Body panel.')
     if not any(m.type=='ARMATURE' and m.object==rig for m in mesh.modifiers):raise ValueError('The body must use the chosen rig.')
     return rig,mesh
 
@@ -331,7 +331,7 @@ class RBC_OT_select_excess_weights(bpy.types.Operator):
         rig=selected_rig(context)
         mesh=context.scene.rbx_avatar_source
         if not mesh or mesh.type!='MESH' or not rig:
-            self.report({'ERROR'},'Choose the body mesh and rig in Export Avatar')
+            self.report({'ERROR'},'Choose the Body in the Body panel and the Rig in Export Avatar')
             return {'CANCELLED'}
         if not any(mod.type=='ARMATURE' and mod.object==rig for mod in mesh.modifiers):
             self.report({'ERROR'},'The body must use the chosen rig')
