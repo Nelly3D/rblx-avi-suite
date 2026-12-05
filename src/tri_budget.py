@@ -103,7 +103,13 @@ def counts(context, body, face_counts):
                                  for n, o in sorted(parts.items())))
     else:
         mesh = body.data
-        key = ('source', body.mode, caps, tuple(face_counts))
+        if body.mode != 'EDIT':
+            # Export cuts the parts from the body with its live modifiers, so
+            # count that mesh when a modifier adds or removes faces.
+            evaluated = body.evaluated_get(context.evaluated_depsgraph_get()).data
+            if (len(evaluated.polygons), len(evaluated.loops)) != (len(mesh.polygons), len(mesh.loops)):
+                mesh = evaluated
+        key = ('source', body.mode, caps, tuple(face_counts), mesh is body.data)
         if body.mode == 'EDIT':
             bm = bmesh.from_edit_mesh(mesh)
             key += (len(bm.verts), len(bm.edges))
@@ -119,7 +125,7 @@ def counts(context, body, face_counts):
     else:
         bm = bmesh.new()
         try:
-            bm.from_mesh(body.data)
+            bm.from_mesh(mesh)
             result = _count_source(bm, caps)
         finally:
             bm.free()
