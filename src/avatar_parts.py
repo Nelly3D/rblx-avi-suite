@@ -299,8 +299,11 @@ def _part_mesh(context, obj, region, normals, coordinates, bake_shapes, cap_exis
                 classic=generate_caps and mesh.uv_layers.active and uv.name==mesh.uv_layers.active.name
                 mapped=cap_uv.map_cap(cap_faces,uv,rim[uv.name],PARTS[region-1],neighbours,classic,counterpart[uv.name],bases.get(uv.name))
                 if mapped:classic_layer=uv
-            triangles=(cap_uv.triangulate_uv(bm,cap_faces,classic_layer) if classic_layer else
-                       bmesh.ops.triangulate(bm,faces=cap_faces,quad_method='BEAUTY',ngon_method='BEAUTY')['faces'])
+            try:
+                triangles=(cap_uv.triangulate_uv(bm,cap_faces,classic_layer) if classic_layer else
+                           bmesh.ops.triangulate(bm,faces=cap_faces,quad_method='BEAUTY',ngon_method='BEAUTY')['faces'])
+            except ValueError as exc:
+                raise RuntimeError('%s cap (next to %s): %s' % (PARTS[region-1], ', '.join(sorted(neighbours)) or 'opening', exc)) from None
             for face in triangles:
                 face[cap_layer]=1;face.smooth=False;face.material_index=material
         bad = [edge for edge in bm.edges if
