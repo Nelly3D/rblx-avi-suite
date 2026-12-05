@@ -1,13 +1,17 @@
-"""Export-only UV conversion: keep UVs, or one UDIM tile image per body type."""
+"""Export-only UV conversion: keep UVs, or one UDIM tile image per body type.
+Either way every face ends up in the first UV tile (0-1) without changing
+which pixels it shows."""
 import bpy,math,re
 from collections import Counter
 from pathlib import Path
 
 class ExportResources:
-    def __init__(self):self.materials=[];self.images=[];self.files=[];self.warnings=[]
+    def __init__(self):self.materials=[];self.images=[];self.files=[];self.warnings=[];self.groups=[]
     def close(self,failed=False):
         for material in self.materials:
             if material.users<=int(material.use_fake_user):bpy.data.materials.remove(material)
+        for group in self.groups:
+            if group.users==0:bpy.data.node_groups.remove(group)
         for image in self.images:
             if image.users==0:bpy.data.images.remove(image)
         if failed:
@@ -208,9 +212,77 @@ def retain_assigned_materials(parts):
         for poly,old in zip(mesh.polygons,indices):poly.material_index=mapping.get(old,0)
 
 
+def has_tiled(tree,seen=None):
+    seen=seen or set()
+    if tree in seen:return False
+    seen.add(tree)
+    return any(node.type=='TEX_IMAGE' and node.image and node.image.source=='TILED' or
+               node.type=='GROUP' and node.node_tree and has_tiled(node.node_tree,seen) for node in tree.nodes)
+
+def retarget(tree,number,resources,loaded):
+    """Point UDIM images in this (copied) tree at one tile's file, copying
+    node groups that hold them. False when that can't keep the same look."""
+    for node in tree.nodes:
+        if node.type=='GROUP' and node.node_tree and has_tiled(node.node_tree):
+            group=node.node_tree.copy();resources.groups.append(group);node.node_tree=group
+            if not retarget(group,number,resources,loaded):return False
+        elif node.type=='TEX_IMAGE' and node.image:
+            image=node.image
+            if image.source!='TILED':
+                if node.extension!='REPEAT':return False
+                continue
+            key=(image,number)
+            if key not in loaded:
+                source=tile_path(image,number)
+                if number<1001 or not source.is_file():return False
+                # Point the FBX at the original tile file, never a copy.
+                load=bpy.data.images.load(str(source.resolve()),check_existing=False);resources.images.append(load)
+                load.colorspace_settings.name=image.colorspace_settings.name;loaded[key]=load
+            node.image=loaded[key]
+    return True
+
+def first_tile(parts,resources):
+    """Move each part's UVs into 0-1, keeping every face's pixels."""
+    memo={};loaded={};copies={}
+    for obj in parts:
+        mesh=obj.data;uv=mesh.uv_layers.active
+        if not uv:continue
+        materials=list(mesh.materials)
+        def dependent(index):
+            material=materials[index] if index<len(materials) else None
+            if material not in memo:memo[material]=tile_dependent(material)
+            return memo[material]
+        faces={};crossing=0
+        for poly in mesh.polygons:
+            tile,crosses=face_tile(mesh,poly,uv);crossing+=crosses
+            if dependent(poly.material_index):faces.setdefault(poly.material_index,{}).setdefault(tile,[]).append(poly)
+            elif tile!=(0,0):
+                for index in poly.loop_indices:
+                    value=uv.data[index];value.uv=(value.uv.x-tile[0],value.uv.y-tile[1])
+        for index,by_tile in faces.items():
+            material=materials[index]
+            if len(by_tile)>1:
+                resources.warnings.append('%s: material "%s" uses UV tiles %s, so its UVs stay where they are'%(obj.name,material.name,', '.join(str(1001+u+10*v) for u,v in sorted(by_tile))));continue
+            (tile,polys),=by_tile.items()
+            if tile==(0,0):continue
+            number=1001+tile[0]+10*tile[1] if 0<=tile[0]<=9 and tile[1]>=0 else 0
+            key=(material,number)
+            if key not in copies:
+                clone=material.copy();clone.name=material.name+' %d'%number;resources.materials.append(clone)
+                copies[key]=clone if retarget(clone.node_tree,number,resources,loaded) else None
+            if copies[key] is None:
+                resources.warnings.append('%s: material "%s" can\'t be moved from UV tile %d without changing its look (missing tile file or a non-repeating image)'%(obj.name,material.name,number) if number else '%s: material "%s" sits outside the UDIM tile range'%(obj.name,material.name));continue
+            mesh.materials[index]=copies[key]
+            for poly in polys:
+                for loop in poly.loop_indices:
+                    value=uv.data[loop];value.uv=(value.uv.x-tile[0],value.uv.y-tile[1])
+        if crossing:
+            resources.warnings.append('%s: %d faces cross a UV tile border, so they reach just outside 0-1'%(obj.name,crossing))
+
 def convert(parts,mode,filepath,resources):
     if mode=='KEEP':
         retain_assigned_materials(parts)
+        first_tile(parts,resources)
         return
     colour_only_materials(parts,resources)
     single_images(parts,filepath,resources)
