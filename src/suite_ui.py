@@ -183,8 +183,7 @@ def object_input(layout,scene,name,label,target):
 def draw_assignments(l,context):
     from . import avatar_parts as a
     s=context.scene;body=s.rbx_avatar_source
-    if not body:
-        l.label(text="Choose Body in Export Avatar first.",icon="INFO");return
+    if not body:return
     values=a.counts(body);_counts[body.as_pointer()]=values
     header,section=l.panel('suite_assignments',default_closed=True)
     header.label(text='Body Parts');header.label(text=f'{sum(bool(v) for v in values[1:])} / 15')
@@ -220,6 +219,22 @@ def draw_assignments(l,context):
 
 from .preparation import RBXSUITE_OT_rest_pose
 
+class RBXSUITE_PT_body(bpy.types.Panel):
+    bl_label='Body';bl_idname='RBXSUITE_PT_body'
+    bl_space_type='VIEW_3D';bl_region_type='UI';bl_category='Roblox';bl_order=4
+    def draw(self,context):
+        l=self.layout;s=context.scene
+        l.use_property_split=True;l.use_property_decorate=False
+        if not hasattr(s,'rbx_avatar_source'):return
+        object_input(l,s,'rbx_avatar_source','Body','BODY')
+        body=s.rbx_avatar_source
+        if not body:return
+        draw_assignments(l,context)
+        from . import tri_budget
+        values=_counts.get(body.as_pointer()) or __import__(__package__+'.avatar_parts',fromlist=['counts']).counts(body)
+        tri_budget.draw(l,context,body,values)
+
+
 class RBXSUITE_PT_main(bpy.types.Panel):
     bl_label='Export Avatar';bl_idname='RBXSUITE_PT_main'
     bl_space_type='VIEW_3D';bl_region_type='UI';bl_category='Roblox';bl_order=5
@@ -227,14 +242,13 @@ class RBXSUITE_PT_main(bpy.types.Panel):
         l=self.layout;s=context.scene
         l.use_property_split=True;l.use_property_decorate=False
         if not hasattr(s,'rbx_avatar_source'):return
-        object_input(l,s,'rbx_avatar_source','Body','BODY')
         object_input(l,s,'rbc_armature','Rig','RIG')
         root=input_row(l,'Face Root Joint',enabled=bool(s.rbc_armature))
         if s.rbc_armature:
             root.prop_search(s,'rbx_face_root_override',s.rbc_armature.data,'bones',text='')
         else:root.prop(s,'rbx_face_root_override',text='')
         root.operator('rbx_suite.find_face_root',text='',icon='VIEWZOOM')
-        if s.rbx_avatar_source:draw_assignments(l,context)
+        if not s.rbx_avatar_source:l.label(text='Choose the Body in the Body panel',icon='INFO')
         l.separator()
         from . import prepared_avatar
         prepared=prepared_avatar.collection_for(s.rbx_avatar_source)
@@ -244,10 +258,6 @@ class RBXSUITE_PT_main(bpy.types.Panel):
         uv.prop(s,'rbx_export_udim',text='UDIM Workflow')
         if prepared:options.label(text='UVs and caps are already applied',icon='INFO')
         options.prop(s,'rbx_export_current_body_pose',text='Use Current Pose')
-        if s.rbx_avatar_source:
-            from . import tri_budget
-            values=_counts.get(s.rbx_avatar_source.as_pointer()) or __import__(__package__+'.avatar_parts',fromlist=['counts']).counts(s.rbx_avatar_source)
-            tri_budget.draw(l,context,s.rbx_avatar_source,values)
         prepare=l.row();prepare.enabled=bool(s.rbx_avatar_source and s.rbc_armature)
         prepare.operator('rbx_suite.prepare_export',text='Separate Body Parts',icon='MESH_DATA')
         l.separator()
@@ -383,7 +393,7 @@ def unregister_marker_menu():
 
 from .prepared_avatar import RBXSUITE_OT_prepare_export
 
-CLASSES=(RBXSUITE_OT_prepare_export,RBXSUITE_OT_find_face_root,RBXSUITE_OT_rest_pose,RBXSUITE_OT_active,RBXSUITE_OT_edit_body,RBXSUITE_OT_assign_next,RBXSUITE_OT_rig_view,RBXSUITE_OT_next,RBXSUITE_PT_main,RBXSUITE_PT_rig,RBXSUITE_PT_face)
+CLASSES=(RBXSUITE_OT_prepare_export,RBXSUITE_OT_find_face_root,RBXSUITE_OT_rest_pose,RBXSUITE_OT_active,RBXSUITE_OT_edit_body,RBXSUITE_OT_assign_next,RBXSUITE_OT_rig_view,RBXSUITE_OT_next,RBXSUITE_PT_body,RBXSUITE_PT_main,RBXSUITE_PT_rig,RBXSUITE_PT_face)
 
 def regions_ready():
     if not hasattr(bpy.data,'scenes'):return .1
@@ -424,7 +434,7 @@ def _remove_rhubarb_download():
 
 def register():
     _remove_rhubarb_download()
-    for cls,icon in ((RBXSUITE_PT_main,'EXPORT'),(RBXSUITE_PT_rig,'ARMATURE_DATA'),(RBXSUITE_PT_face,'ACTION')):
+    for cls,icon in ((RBXSUITE_PT_body,'USER'),(RBXSUITE_PT_main,'EXPORT'),(RBXSUITE_PT_rig,'ARMATURE_DATA'),(RBXSUITE_PT_face,'ACTION')):
         cls.draw_header=header_icon(icon)
     for cls in CLASSES:bpy.utils.register_class(cls)
     bpy.types.Scene.rbx_export_active_uv=bpy.props.BoolProperty(name='Export Active UV',default=False,description='Export only the active body UV map; preserve cage UVs')

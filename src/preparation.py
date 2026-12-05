@@ -79,7 +79,7 @@ def prepare(context, body, rig, mode='COPY', hide_originals=True):
     if prepared_avatar.collection_for(body):
         raise RuntimeError('Use the original avatar for Set Rest Pose; the prepared avatar already has an exported bind pose')
     if not body or body.type != 'MESH' or not rig or rig.type != 'ARMATURE':
-        raise RuntimeError('Choose the body and rig in Export Avatar')
+        raise RuntimeError('Choose the Body in the Body panel and the Rig in Export Avatar')
     if mode == 'UPDATE' and (rig.library or body.library or rig.data.library or body.data.library):
         raise RuntimeError('Make the avatar local first, or choose Create Copy')
     if getattr(context.scene, 'rbx_attachment_setup_active', False) or rig.get('rbc_editing_original') or getattr(context.scene, 'rbc_edit_shape', False):
