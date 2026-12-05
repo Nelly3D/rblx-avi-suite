@@ -55,7 +55,7 @@ It collects unassigned disconnected shells inside the head bounds, or shells
 primarily weighted to the head/facial bone hierarchy. Other already assigned
 parts are not changed. Undo is available; inspect the result if you have unusual
 unassigned geometry near the head. This operates on loose shells within the
-Body mesh. It does not automatically join or export separate scene objects.
+Body mesh, or within every piece when the Body is a collection.
 
 ## Region colours
 GPU batches and evaluated triangle data are cached. Orbiting/redrawing and

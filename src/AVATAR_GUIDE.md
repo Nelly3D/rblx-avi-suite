@@ -9,6 +9,14 @@ Each has a panel icon. Choose the Body in the Body panel (which also holds
 Body Parts and the Triangles meter) and the Rig in Export Avatar; Body
 auto-detects its bound rig. Existing body-face assignments and FACS definitions are reused.
 
+The Body can be one object or a collection (the small icon menu before the Body
+field). Use a collection when the eyes, teeth, tongue and so on are separate
+objects: Body Parts assigns faces across all of them (Enter Edit Mode opens every
+piece), the Triangles meter counts them all, and export joins them exactly as if
+they were loose pieces of one mesh. Cages, _Att markers and generated parts in
+the collection are left out. The largest body mesh keeps the body's own settings
+(FACS mapping, rig link) and is what Caging fits to.
+
 ## Reference examples: memory and transparency (2.5.0)
 The examples still use prepared 24-fps frames. Standard sidebar image widgets do
 not directly play MP4s; using video would still require decoding frames for them.

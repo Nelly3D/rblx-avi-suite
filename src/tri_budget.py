@@ -92,7 +92,23 @@ def _count_prepared(parts):
 
 
 def counts(context, body, face_counts):
-    """Per-part (surface, cap) triangles. face_counts is avatar_parts.counts()."""
+    """Per-part (surface, cap) triangles. face_counts is avatar_parts.counts().
+
+    A body collection is counted piece by piece: pieces share no edges, so
+    their triangles and cap loops simply add up, as in the joined export.
+    """
+    from .avatar_parts import members, _piece_counts
+    pieces = members(body, context.scene)
+    if len(pieces) == 1:
+        return _counts(context, body, face_counts)
+    totals = {name: (0, 0) for name in PARTS}
+    for piece in pieces:
+        for name, (surface, cap) in _counts(context, piece, _piece_counts(piece)).items():
+            totals[name] = (totals[name][0] + surface, totals[name][1] + cap)
+    return totals
+
+
+def _counts(context, body, face_counts):
     from . import prepared_avatar
     scene = context.scene
     caps = bool(getattr(scene, 'rbx_export_caps', True))

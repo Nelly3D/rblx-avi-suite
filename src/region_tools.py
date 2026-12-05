@@ -4,10 +4,11 @@ from mathutils import Vector
 CUT='rbx_split_edge'
 
 def editable(context):
+ """(object, bmesh) for every body piece open in Edit Mode."""
  from . import avatar_parts as a
- obj=a.source(context)
- if obj.mode!='EDIT' or context.edit_object!=obj:raise ValueError('Edit the body mesh first.')
- return obj,bmesh.from_edit_mesh(obj.data)
+ pieces=a.editing(context,a.source(context))
+ if not pieces:raise ValueError('Edit the body mesh first.')
+ return [(obj,bmesh.from_edit_mesh(obj.data)) for obj in pieces]
 
 def component(seed,barrier=None):
  faces={seed};todo=[seed]
@@ -26,12 +27,17 @@ class RBXSUITE_OT_cut_edges(bpy.types.Operator):
  def execute(self,context):
   from . import avatar_parts as a
   try:
-   obj,bm=editable(context);layer=bm.edges.layers.int.get(CUT) or bm.edges.layers.int.new(CUT)
-   edges=[e for e in bm.edges if e.select]
-   if not edges:raise ValueError('Select the edges that should divide the body parts.')
-   for edge in edges:edge[layer]=0 if self.clear else 1
-   bmesh.update_edit_mesh(obj.data,loop_triangles=False,destructive=False);a._redraw()
-   self.report({'INFO'},str(len(edges))+' split edges '+('cleared' if self.clear else 'marked'))
+   chosen=[(obj,bm) for obj,bm in editable(context) if any(e.select for e in bm.edges)]
+   if not chosen:raise ValueError('Select the edges that should divide the body parts.')
+   count=0
+   for obj,bm in chosen:
+    # Add the layer before touching edges: a new layer invalidates them.
+    layer=bm.edges.layers.int.get(CUT) or bm.edges.layers.int.new(CUT)
+    for edge in bm.edges:
+     if edge.select:edge[layer]=0 if self.clear else 1;count+=1
+    bmesh.update_edit_mesh(obj.data,loop_triangles=False,destructive=False)
+   a._redraw()
+   self.report({'INFO'},str(count)+' split edges '+('cleared' if self.clear else 'marked'))
    return {'FINISHED'}
   except Exception as exc:self.report({'ERROR'},str(exc));return {'CANCELLED'}
 
@@ -39,12 +45,12 @@ class RBXSUITE_OT_pick_section(bpy.types.Operator):
  bl_idname='rbx_suite.pick_section';bl_label='Pick a Section';bl_options={'REGISTER','UNDO'}
  bl_description='Switch to face selection; click one face, then Shift-click its body-part button'
  def execute(self,context):
-  obj,bm=editable(context)
-  for face in bm.faces:face.select_set(False)
-  for edge in bm.edges:edge.select=False
-  for vertex in bm.verts:vertex.select=False
+  for obj,bm in editable(context):
+   for face in bm.faces:face.select_set(False)
+   for edge in bm.edges:edge.select=False
+   for vertex in bm.verts:vertex.select=False
+   bmesh.update_edit_mesh(obj.data,loop_triangles=False,destructive=False)
   context.tool_settings.mesh_select_mode=(False,False,True)
-  bmesh.update_edit_mesh(obj.data,loop_triangles=False,destructive=False)
   return {'FINISHED'}
 
 class RBXSUITE_OT_assign_section(bpy.types.Operator):
@@ -52,13 +58,17 @@ class RBXSUITE_OT_assign_section(bpy.types.Operator):
  clear:bpy.props.BoolProperty(default=False)
  def execute(self,context):
   try:
-   obj,bm=editable(context)
+   pieces=editable(context)
    if context.scene.rbx_assignment_mode=='CUTS':
-    barrier=bm.edges.layers.int.get(CUT)
-    if not barrier or not any(e[barrier] for e in bm.edges):raise ValueError('Mark split edges first, then pick a face inside a section.')
-    seeds=[f for f in bm.faces if f.select]
-    if not seeds:raise ValueError('Pick one face inside the section to assign.')
-    faces=component(seeds[0],barrier)
+    if not any((layer:=bm.edges.layers.int.get(CUT)) and any(e[layer] for e in bm.edges) for obj,bm in pieces):
+     raise ValueError('Mark split edges first, then pick a face inside a section.')
+    picked=[(obj,bm,[f for f in bm.faces if f.select]) for obj,bm in pieces]
+    picked=[item for item in picked if item[2]]
+    if not picked:raise ValueError('Pick one face inside the section to assign.')
+    if len(picked)>1:raise ValueError('Pick one section at a time.')
+    obj,bm,seeds=picked[0]
+    # A separate piece with no split edges is one section.
+    faces=component(seeds[0],bm.edges.layers.int.get(CUT))
     if any(f not in faces for f in seeds):raise ValueError('Pick one section at a time.')
     for face in bm.faces:face.select_set(face in faces)
     bm.select_flush_mode();bmesh.update_edit_mesh(obj.data,destructive=False)
@@ -82,41 +92,47 @@ class RBXSUITE_OT_choose_part(bpy.types.Operator):
 
 class RBXSUITE_OT_head_shells(bpy.types.Operator):
  bl_idname='rbx_suite.head_shells';bl_label='Include Loose Face Meshes';bl_options={'REGISTER','UNDO'}
- bl_description='Within the Body mesh, assign unassigned loose shells inside the head or weighted to head bones; keep other assigned parts unchanged'
+ bl_description='Assign unassigned loose pieces inside the head or weighted to head bones to Head; keep other assigned parts unchanged'
  def execute(self,context):
   from . import avatar_parts as a
   try:
-   obj,bm=editable(context);layer=bm.faces.layers.int.get(a.REGION)
-   head=[f for f in bm.faces if layer and f[layer]==1]
-   if not head:raise ValueError('Assign the main head surface first.')
-   points={v for f in head for v in f.verts};lo=Vector(tuple(min(v.co[i] for v in points) for i in range(3)));hi=Vector(tuple(max(v.co[i] for v in points) for i in range(3)));margin=(hi-lo)*.1
-   rig=next((m.object for m in obj.modifiers if m.type=='ARMATURE' and m.object),None)
-   names=set()
-   if rig:
-    for n in ('Head','HeadBase','DynamicHead'):
-     bone=rig.data.bones.get(n)
-     if bone:names.add(n);names.update(b.name for b in bone.children_recursive if not b.get('rbc_generated'))
-   group_ids={g.index for g in obj.vertex_groups if g.name in names}
-   deform=bm.verts.layers.deform.active
-   seen=set();added=0;shells=0
-   for face in bm.faces:
-    if face in seen:continue
-    shell=component(face);seen.update(shell)
-    if any(f[layer] for f in shell):continue
-    verts={v for f in shell for v in f.verts}
-    inside=all(all(lo[i]-margin[i]<=v.co[i]<=hi[i]+margin[i] for i in range(3)) for v in verts)
-    total=weight=0
-    if deform and group_ids:
-     for v in verts:
-      for group,value in v[deform].items():
-       name=obj.vertex_groups[group].name
-       if name.startswith(a.PREFIX):continue
-       total+=value
-       if group in group_ids:weight+=value
-    if inside or total and weight/total>=.65:
-     for f in shell:f[layer]=1
-     added+=len(shell);shells+=1
-   a._sync_groups(obj,bm,layer);bmesh.update_edit_mesh(obj.data,destructive=False);a._redraw()
+   pieces=editable(context)
+   # Head bounds in the main body's space, so separate pieces of a body collection count too.
+   space={obj:pieces[0][0].matrix_world.inverted_safe()@obj.matrix_world for obj,bm in pieces}
+   points=[space[obj]@v.co for obj,bm in pieces if (layer:=bm.faces.layers.int.get(a.REGION)) for f in bm.faces if f[layer]==1 for v in f.verts]
+   if not points:raise ValueError('Assign the main head surface first.')
+   lo=Vector(tuple(min(p[i] for p in points) for i in range(3)));hi=Vector(tuple(max(p[i] for p in points) for i in range(3)));margin=(hi-lo)*.1
+   added=0;shells=0
+   for obj,bm in pieces:
+    layer=bm.faces.layers.int.get(a.REGION) or bm.faces.layers.int.new(a.REGION)
+    rig=next((m.object for m in obj.modifiers if m.type=='ARMATURE' and m.object),None)
+    names=set()
+    if rig:
+     for n in ('Head','HeadBase','DynamicHead'):
+      bone=rig.data.bones.get(n)
+      if bone:names.add(n);names.update(b.name for b in bone.children_recursive if not b.get('rbc_generated'))
+    group_ids={g.index for g in obj.vertex_groups if g.name in names}
+    deform=bm.verts.layers.deform.active
+    seen=set();changed=False
+    for face in bm.faces:
+     if face in seen:continue
+     shell=component(face);seen.update(shell)
+     if any(f[layer] for f in shell):continue
+     verts={v for f in shell for v in f.verts}
+     inside=all(all(lo[i]-margin[i]<=c[i]<=hi[i]+margin[i] for i in range(3)) for c in (space[obj]@v.co for v in verts))
+     total=weight=0
+     if deform and group_ids:
+      for v in verts:
+       for group,value in v[deform].items():
+        name=obj.vertex_groups[group].name
+        if name.startswith(a.PREFIX):continue
+        total+=value
+        if group in group_ids:weight+=value
+     if inside or total and weight/total>=.65:
+      for f in shell:f[layer]=1
+      added+=len(shell);shells+=1;changed=True
+    if changed:a._sync_groups(obj,bm,layer);bmesh.update_edit_mesh(obj.data,destructive=False)
+   a._redraw()
    self.report({'INFO'},f'{shells} loose shells / {added} faces included in Head; Undo is available')
    return {'FINISHED'}
   except Exception as exc:self.report({'ERROR'},str(exc));return {'CANCELLED'}
@@ -136,7 +152,8 @@ def draw_parts(layout,context,counts):
 
 CLASSES=(RBXSUITE_OT_cut_edges,RBXSUITE_OT_pick_section,RBXSUITE_OT_assign_section,RBXSUITE_OT_choose_part,RBXSUITE_OT_head_shells)
 def mode_changed(self,context):
- if context and context.edit_object==getattr(self,'rbx_avatar_source',None):context.tool_settings.mesh_select_mode=(False,True,False) if self.rbx_assignment_mode=='CUTS' else (False,False,True)
+ from .avatar_parts import editing
+ if context and editing(context):context.tool_settings.mesh_select_mode=(False,True,False) if self.rbx_assignment_mode=='CUTS' else (False,False,True)
 
 def register():
  bpy.types.Scene.rbx_assignment_mode=bpy.props.EnumProperty(name='Assign By',items=[('FACES','Faces','Assign selected faces'),('CUTS','Split Edges','Pick faces between marked edges; no destructive separation')],update=mode_changed)
