@@ -190,8 +190,8 @@ def input_row(layout,label,enabled=True):
 def object_input(layout,scene,name,label,target):
     row=input_row(layout,label)
     if target=='BODY':
-        row.prop(scene,'rbx_avatar_kind',text='',icon_only=True)
-        if scene.rbx_avatar_kind=='COLLECTION':name='rbx_avatar_collection'
+        row.prop(scene,'rbx_avatar_kind',expand=True,icon_only=True)
+        name='rbx_avatar_collection_name' if scene.rbx_avatar_kind=='COLLECTION' else 'rbx_avatar_source_name'
     row.prop(scene,name,text='')
     button=row.row(align=True);button.operator('rbx_suite.use_active',text='',icon='RESTRICT_SELECT_OFF').target=target
 

@@ -7,7 +7,7 @@ import re
 from bpy_extras.io_utils import ExportHelper, axis_conversion
 from mathutils import Matrix
 import io_scene_fbx as native_fbx
-from bpy.props import BoolProperty, EnumProperty, PointerProperty, FloatProperty
+from bpy.props import BoolProperty, EnumProperty, PointerProperty, FloatProperty, StringProperty
 from mathutils import Vector
 
 PARTS = ('Head', 'UpperTorso', 'LowerTorso', 'LeftUpperArm', 'LeftLowerArm',
@@ -1362,6 +1362,18 @@ def _ensure_scene_properties():
             update=lambda self, context: _collection_changed(self)),
         'collection': PointerProperty(name='Body Collection', type=bpy.types.Collection,
             update=lambda self, context: _collection_changed(self)),
+        # Name fields for the Body row: the Object/Collection buttons already
+        # show the type, so these draw without the ID icon a pointer field has.
+        'source_name': StringProperty(name='Body', description='The body mesh',
+            get=lambda self: self.rbx_avatar_source.name if self.rbx_avatar_source else '',
+            set=lambda self, value: _set_by_name(self, 'rbx_avatar_source', bpy.data.objects, value),
+            search=lambda self, context, text: _search(bpy.data.objects, text, self.rbx_avatar_source, lambda item: item.type == 'MESH'),
+            search_options=set()),
+        'collection_name': StringProperty(name='Body', description='The collection that holds the body, eyes, teeth, tongue and so on',
+            get=lambda self: self.rbx_avatar_collection.name if self.rbx_avatar_collection else '',
+            set=lambda self, value: _set_by_name(self, 'rbx_avatar_collection', bpy.data.collections, value),
+            search=lambda self, context, text: _search(bpy.data.collections, text, self.rbx_avatar_collection),
+            search_options=set()),
         'part': EnumProperty(name='Body Part', items=[(str(i), name, '') for i, name in enumerate(PARTS, 1)]),
         'colours': BoolProperty(name='Show Region Colours', default=False, update=lambda self, context: _redraw()),
         'opacity': FloatProperty(name='Overlay Opacity', default=.65, min=.05, max=1., update=lambda self, context: _redraw()),
@@ -1373,6 +1385,22 @@ def _ensure_scene_properties():
         attribute = 'rbx_avatar_' + name
         if not hasattr(bpy.types.Scene, attribute):
             setattr(bpy.types.Scene, attribute, definition)
+
+
+def _set_by_name(scene, attribute, blocks, value):
+    if not value:
+        setattr(scene, attribute, None)
+        return
+    item = blocks.get(value)
+    if item is not None and (attribute != 'rbx_avatar_source' or item.type == 'MESH'):
+        setattr(scene, attribute, item)
+
+
+def _search(blocks, text, current, keep=lambda item: True):
+    # Opening the field passes the current name: list everything then.
+    if current is not None and text == current.name:
+        text = ''
+    return sorted((item.name for item in blocks if keep(item) and text.lower() in item.name.lower()), key=str.lower)
 
 
 def _collection_changed(scene):
@@ -1468,7 +1496,7 @@ def _cleanup_registration(remove_stale=False):
         if old is not None and (remove_stale or old.__module__ == __name__):
             bpy.utils.unregister_class(old)
     if not any(_registered_class(cls) is not None for cls in CLASSES):
-        for name in ('source', 'kind', 'collection', 'part', 'colours', 'legend', 'opacity', 'export_scope', 'export_collection', 'cap_existing', 'require_all'):
+        for name in ('source', 'kind', 'collection', 'source_name', 'collection_name', 'part', 'colours', 'legend', 'opacity', 'export_scope', 'export_collection', 'cap_existing', 'require_all'):
             attribute = 'rbx_avatar_' + name
             if hasattr(bpy.types.Scene, attribute):
                 delattr(bpy.types.Scene, attribute)
