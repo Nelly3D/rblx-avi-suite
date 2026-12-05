@@ -1,5 +1,6 @@
 """Export-only UV conversion: keep UVs, or one UDIM tile image per body type."""
 import bpy,math,re
+from collections import Counter
 from pathlib import Path
 
 class ExportResources:
@@ -66,8 +67,6 @@ def upstream(socket,material,allow_mapping=True):
 def prepare_material(material,parts,original):
     nodes=used_nodes(material)
     for node in nodes:
-        if node.type in {'GROUP','TEX_NOISE','TEX_VORONOI','TEX_WAVE','TEX_BRICK','TEX_GRADIENT','TEX_CHECKER','TEX_ENVIRONMENT'}:
-            raise ValueError('UDIM Workflow requires baked image textures for node "'+node.name+'" in '+original.name)
         if node.type!='TEX_IMAGE' or not node.image:continue
         if node.projection!='FLAT':raise ValueError('UDIM Workflow requires flat UV image projection: '+original.name)
         vector=node.inputs['Vector']
@@ -85,6 +84,19 @@ def prepare_material(material,parts,original):
             if resolved is not None:material.node_tree.links.new(resolved,link.to_socket)
     return used_nodes(material)
 
+def tile_dependent(material):
+    """True when moving a face by whole UV tiles would change its pixels."""
+    if not material or not material.use_nodes:return False
+    pending=[material.node_tree];seen=set()
+    while pending:
+        tree=pending.pop()
+        if tree in seen:continue
+        seen.add(tree)
+        for node in tree.nodes:
+            if node.type=='GROUP' and node.node_tree:pending.append(node.node_tree)
+            elif node.type=='TEX_IMAGE' and node.image and (node.image.source=='TILED' or node.extension!='REPEAT'):return True
+    return False
+
 def body_type(obj):
     name=obj.get('rbx_body_region') or obj.get('rbx_export_name','').removesuffix('_Geo')
     if name=='Head':return 'Head'
@@ -97,16 +109,30 @@ def single_images(parts,filepath,resources):
     groups={}
     for obj in parts:groups.setdefault(body_type(obj),[]).append(obj)
     for kind,objects in groups.items():
-        tiles=set()
+        tiles=Counter();face_tiles={}
         for obj in objects:
             uv=obj.data.uv_layers.active
             if not uv:raise ValueError('No active UV map on '+obj.name)
             caps=obj.data.attributes.get('rbx_generated_cap')
+            own=face_tiles[obj]=[]
             for poly in obj.data.polygons:
-                if not caps or not caps.data[poly.index].value:tiles.add(face_tile(obj.data,poly,uv))
-        if len(tiles)!=1:
-            raise ValueError(kind+' uses multiple UV tiles. UDIM Workflow needs one tile for each head/torso/limb.')
-        tile=next(iter(tiles));materials={m for obj in objects for m in obj.data.materials if m};copies={};images={}
+                is_cap=caps and caps.data[poly.index].value
+                if is_cap:
+                    try:own.append(face_tile(obj.data,poly,uv))
+                    except ValueError:own.append(None)
+                else:
+                    own.append(face_tile(obj.data,poly,uv));tiles[own[-1]]+=1
+        tile=tiles.most_common(1)[0][0]
+        # A face outside the main tile only matters when its material picks an
+        # image by tile (UDIM) or doesn't repeat; otherwise it shows the same
+        # pixels one whole tile over, so it is moved into the main tile.
+        for obj in objects:
+            for poly,own in zip(obj.data.polygons,face_tiles[obj]):
+                if own is None or own==tile:continue
+                material=obj.data.materials[poly.material_index] if poly.material_index<len(obj.data.materials) else None
+                if tile_dependent(material):
+                    raise ValueError('%s has faces in UV tile %d and %d, and material "%s" changes with the tile. UDIM Workflow needs one tile for each head/torso/limb.'%(kind,1001+tile[0]+10*tile[1],1001+own[0]+10*own[1],material.name))
+        materials={m for obj in objects for m in obj.data.materials if m};copies={};images={}
         for original in materials:
             clone=original.copy();resources.materials.append(clone);copies[original]=clone
             clone.name=kind+'_Material' if len(materials)==1 else kind+'_'+original.name
@@ -129,7 +155,10 @@ def single_images(parts,filepath,resources):
             for layer in list(obj.data.uv_layers):
                 if layer!=uv:obj.data.uv_layers.remove(layer)
             uv.active_render=True;obj.data.uv_layers.active_index=0
-            for value in uv.data:value.uv=(value.uv.x-tile[0],value.uv.y-tile[1])
+            for poly,own in zip(obj.data.polygons,face_tiles[obj]):
+                u,v=own or tile
+                for index in poly.loop_indices:
+                    value=uv.data[index];value.uv=(value.uv.x-u,value.uv.y-v)
             if any(c< -1e-5 or c>1+1e-5 for value in uv.data for c in value.uv):
                 raise ValueError('A cap or surface UV lies outside the '+kind+' tile.')
 
