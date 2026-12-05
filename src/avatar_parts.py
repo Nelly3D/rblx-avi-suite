@@ -107,15 +107,15 @@ def counts(obj):
 
 
 def _normal_snapshot(context, obj):
-    unsupported = [m.name for m in obj.modifiers if m.show_viewport and m.type not in
-                   {'ARMATURE', 'WEIGHTED_NORMAL', 'NORMAL_EDIT', 'DATA_TRANSFER'}]
-    for modifier in obj.modifiers:
-        if modifier.show_viewport and modifier.type == 'DATA_TRANSFER':
-            if (modifier.use_vert_data or modifier.use_edge_data or modifier.use_poly_data
-                    or (modifier.use_loop_data and set(modifier.data_types_loops) != {'CUSTOM_NORMAL'})):
-                unsupported.append(modifier.name + ' (transfers data other than normals)')
-    if unsupported:
-        raise RuntimeError('Apply or disable these modifiers on the source before building: ' + ', '.join(unsupported))
+    """Evaluate the body's live modifier stack (Armature off) without applying it.
+
+    Returns (corner normals, vertex coordinates, mesh). mesh is None when the
+    modifiers keep the body's topology (Smooth by Angle, Weighted Normal,
+    Displace...): the parts are then cut from the body's own mesh. When a
+    modifier adds or removes faces (Subdivision, Triangulate, Weld...), mesh is
+    a temporary evaluated copy that the parts are cut from instead, and the
+    caller removes it. Face part assignments travel with the faces.
+    """
     evaluation = obj.copy()
     mesh = None
     try:
@@ -128,16 +128,33 @@ def _normal_snapshot(context, obj):
         depsgraph = context.evaluated_depsgraph_get()
         mesh = bpy.data.meshes.new_from_object(evaluation.evaluated_get(depsgraph),
                                              preserve_all_data_layers=True, depsgraph=depsgraph)
-        if (len(mesh.vertices), len(mesh.loops), len(mesh.polygons)) != (
+        if mesh is None or not mesh.polygons:
+            raise RuntimeError('The body modifiers leave no faces to export')
+        result = ([tuple(n.vector) for n in mesh.corner_normals],
+                  [tuple(v.co) for v in mesh.vertices])
+        if (len(mesh.vertices), len(mesh.loops), len(mesh.polygons)) == (
                 len(obj.data.vertices), len(obj.data.loops), len(obj.data.polygons)):
-            raise RuntimeError('Normal-transfer modifiers changed topology; apply them before assigning body regions')
-        return ([tuple(n.vector) for n in mesh.corner_normals],
-                [tuple(v.co) for v in mesh.vertices])
+            return result + (None,)
+        if mesh.attributes.get(REGION) is None:
+            raise RuntimeError('A body modifier removed the face part assignments')
+        mesh.name = '_RBX Evaluated Body'
+        evaluated, mesh = mesh, None
+        return result + (evaluated,)
     finally:
         bpy.data.objects.remove(evaluation, do_unlink=True)
         if mesh is not None and mesh.users == 0:
             bpy.data.meshes.remove(mesh)
         context.view_layer.update()
+
+
+def _evaluated_source(obj, mesh):
+    """An unlinked stand-in body using the evaluated mesh; only Armature kept."""
+    source = obj.copy()
+    source.data = mesh
+    for modifier in list(source.modifiers):
+        if modifier.type != 'ARMATURE':
+            source.modifiers.remove(modifier)
+    return source
 
 
 def _boundary_components(edges):
@@ -354,17 +371,23 @@ def build_parts(context, obj, bake_shapes=True, cap_existing=True, require_all=T
     old = None if transient else generated_collection(context.scene, obj)
     old_objects = {part for part in old.objects if part.get(OWNER) == obj
                    and part.get('rbx_body_region') in PARTS} if old else set()
-    normals, coordinates = _normal_snapshot(context, obj)
+    normals, coordinates, evaluated = _normal_snapshot(context, obj)
+    source = _evaluated_source(obj, evaluated) if evaluated else obj
     created = []
     try:
+        if evaluated:
+            assigned = counts(source)
+            missing = [PARTS[i - 1] for i in range(1, 16) if not assigned[i]]
+            if missing and require_all:
+                raise RuntimeError('After the body modifiers, these parts have no faces: ' + ', '.join(missing))
         for region in range(1, 16):
             if not assigned[region]:
                 continue
-            mesh = _part_mesh(context, obj, region, normals, coordinates, bake_shapes, cap_existing)
-            part = obj.copy()
+            mesh = _part_mesh(context, source, region, normals, coordinates, bake_shapes, cap_existing)
+            part = source.copy()
             part.data = mesh
             created.append(part)
-            # Normal-only modifiers were evaluated on the full body. Retain
+            # The live modifier stack was evaluated on the full body. Retain
             # Armature modifiers; do not recalculate shading on separated pieces.
             for modifier in list(part.modifiers):
                 if modifier.type != 'ARMATURE':
@@ -398,6 +421,11 @@ def build_parts(context, obj, bake_shapes=True, cap_existing=True, require_all=T
             if mesh.users == 0:
                 bpy.data.meshes.remove(mesh)
         raise
+    finally:
+        if evaluated:
+            bpy.data.objects.remove(source, do_unlink=True)
+            if evaluated.users == 0:
+                bpy.data.meshes.remove(evaluated)
 
 
 def _redraw():
@@ -907,6 +935,8 @@ def export_bundle(context, obj, filepath, options, active_uv=False):
                     bpy.data.armatures.remove(datablock)
                 elif isinstance(datablock, bpy.types.Action):
                     bpy.data.actions.remove(datablock)
+        if donor_snapshot and donor_snapshot[2] is not None and donor_snapshot[2].users == 0:
+            bpy.data.meshes.remove(donor_snapshot[2])
         export_resources.close(failed=not succeeded)
         # Native animation export visits frames in the private scene only.
         if (scene.frame_current, scene.frame_subframe) != original_frame:
@@ -914,10 +944,10 @@ def export_bundle(context, obj, filepath, options, active_uv=False):
         context.view_layer.update()
 
 
-def _normal_donor(context, source, rig, snapshot=None):
-    normals, coordinates = snapshot if snapshot is not None else _normal_snapshot(context, source)
+def _normal_donor(context, source, rig, snapshot):
+    normals, coordinates, evaluated = snapshot
     donor = source.copy()
-    donor.data = source.data.copy()
+    donor.data = (evaluated or source.data).copy()
     donor.name = '_RBX Full Body Normal Donor'
     donor.animation_data_clear()
     donor.parent = None
