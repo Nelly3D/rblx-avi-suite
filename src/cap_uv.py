@@ -110,26 +110,36 @@ def triangulate_uv(bm,faces,uv):
     def cross(a,b,c):return (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])
     for face in faces:
         if len(face.verts)==3:result.append(face);continue
-        loops=list(face.loops);points=[tuple(l[uv].uv) for l in loops];vertices=[l.vert for l in loops];remaining=list(range(len(loops)));triangles=[]
+        loops=list(face.loops);points=[tuple(l[uv].uv) for l in loops];vertices=[l.vert for l in loops]
         area=sum(a[0]*b[1]-a[1]*b[0] for a,b in zip(points,points[1:]+points[:1]));direction=1 if area>0 else -1
         epsilon=max(abs(area)*1e-10,1e-14)
+        def clip(geometry):
+            ga=sum(a[0]*b[1]-a[1]*b[0] for a,b in zip(geometry,geometry[1:]+geometry[:1]));gd=1 if ga>0 else -1;ge=max(abs(ga)*1e-10,1e-14)
+            remaining=list(range(len(loops)));triangles=[]
+            while len(remaining)>3:
+                ears=[]
+                for j,b in enumerate(remaining):
+                    a=remaining[j-1];c=remaining[(j+1)%len(remaining)];size=direction*cross(points[a],points[b],points[c])
+                    if size<=epsilon or gd*cross(geometry[a],geometry[b],geometry[c])<=ge:continue
+                    blocked=False
+                    for other in remaining:
+                        if other in (a,b,c):continue
+                        if (all(direction*cross(points[u],points[v],points[other])>=-epsilon for u,v in ((a,b),(b,c),(c,a))) or
+                            all(gd*cross(geometry[u],geometry[v],geometry[other])>=-ge for u,v in ((a,b),(b,c),(c,a)))):blocked=True;break
+                    if not blocked:ears.append((size,j,(a,b,c)))
+                if not ears:return None,remaining
+                # Small ears avoid prematurely collapsing a polygon to a collinear tail.
+                _,j,triangle=min(ears);triangles.append(triangle);remaining.pop(j)
+            return triangles,remaining
         axis=max(range(3),key=lambda i:abs(face.normal[i]));axes=[i for i in range(3) if i!=axis]
-        geometry=[tuple(v.co[i] for i in axes) for v in vertices]
-        ga=sum(a[0]*b[1]-a[1]*b[0] for a,b in zip(geometry,geometry[1:]+geometry[:1]));gd=1 if ga>0 else -1;ge=max(abs(ga)*1e-10,1e-14)
-        while len(remaining)>3:
-            ears=[]
-            for j,b in enumerate(remaining):
-                a=remaining[j-1];c=remaining[(j+1)%len(remaining)];size=direction*cross(points[a],points[b],points[c])
-                if size<=epsilon or gd*cross(geometry[a],geometry[b],geometry[c])<=ge:continue
-                blocked=False
-                for other in remaining:
-                    if other in (a,b,c):continue
-                    if (all(direction*cross(points[u],points[v],points[other])>=-epsilon for u,v in ((a,b),(b,c),(c,a))) or
-                        all(gd*cross(geometry[u],geometry[v],geometry[other])>=-ge for u,v in ((a,b),(b,c),(c,a)))):blocked=True;break
-                if not blocked:ears.append((size,j,(a,b,c)))
-            if not ears:raise ValueError('Cap UV boundary overlaps or contains coincident corners; revise the split edge loop.')
-            # Small ears avoid prematurely collapsing a polygon to a collinear tail.
-            _,j,triangle=min(ears);triangles.append(triangle);remaining.pop(j)
+        triangles,remaining=clip([tuple(v.co[i] for i in axes) for v in vertices])
+        if triangles is None:
+            # A world-axis view flattens a folded rim (e.g. a thigh top that runs
+            # down the crotch centre line) into overlapping collinear edges.
+            # Retry in the cap's own best-fit plane (its Newell normal).
+            normal=face.normal.normalized();helper=normal.orthogonal().normalized();other=normal.cross(helper)
+            triangles,remaining=clip([(v.co.dot(helper),v.co.dot(other)) for v in vertices])
+        if triangles is None:raise ValueError('Cap UV boundary overlaps or contains coincident corners; revise the split edge loop.')
         if direction*cross(*(points[i] for i in remaining))<=epsilon:raise ValueError('Cap UV triangulation ended in a collapsed triangle.')
         triangles.append(tuple(remaining));layers=list(bm.loops.layers.uv.values())
         source={l.vert:{layer.name:tuple(l[layer].uv) for layer in layers} for l in loops}
