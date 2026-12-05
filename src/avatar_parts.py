@@ -222,6 +222,9 @@ def _set_shape_aware_normals(context, source_obj, mesh, targets, coordinates):
         context.view_layer.update()
 
 
+export_warnings=[]
+
+
 def _part_mesh(context, obj, region, normals, coordinates, bake_shapes, cap_existing):
     generate_caps = getattr(context.scene,'rbx_export_caps',True)
     mesh = obj.data.copy()
@@ -294,27 +297,31 @@ def _part_mesh(context, obj, region, normals, coordinates, bake_shapes, cap_exis
                 face.material_index = material
                 face.smooth = False
             for face in cap_faces:face.normal_update()
-            classic_layer=None
+            classic_layer=None;where='%s cap next to %s' % (PARTS[region-1], ', '.join(sorted(neighbours)) or 'an opening')
             for uv in bm.loops.layers.uv.values():
                 classic=generate_caps and mesh.uv_layers.active and uv.name==mesh.uv_layers.active.name
-                mapped=cap_uv.map_cap(cap_faces,uv,rim[uv.name],PARTS[region-1],neighbours,classic,counterpart[uv.name],bases.get(uv.name))
+                try:
+                    mapped=cap_uv.map_cap(cap_faces,uv,rim[uv.name],PARTS[region-1],neighbours,classic,counterpart[uv.name],bases.get(uv.name))
+                except ValueError:
+                    # Caps sit inside the joints; a flat UV is a safe fallback.
+                    mapped=cap_uv.map_cap(cap_faces,uv,rim[uv.name],PARTS[region-1],neighbours,False)
+                    export_warnings.append(where+': used flat cap UVs (classic cap layout did not fit this cut)')
                 if mapped:classic_layer=uv
-            try:
-                triangles=(cap_uv.triangulate_uv(bm,cap_faces,classic_layer) if classic_layer else
-                           bmesh.ops.triangulate(bm,faces=cap_faces,quad_method='BEAUTY',ngon_method='BEAUTY')['faces'])
-            except ValueError as exc:
-                raise RuntimeError('%s cap (next to %s): %s' % (PARTS[region-1], ', '.join(sorted(neighbours)) or 'opening', exc)) from None
+            triangles=(cap_uv.triangulate_uv(bm,cap_faces,classic_layer,lambda:export_warnings.append(where+': cap filled with standard triangles (its UV outline overlaps)')) if classic_layer else
+                       bmesh.ops.triangulate(bm,faces=cap_faces,quad_method='BEAUTY',ngon_method='BEAUTY')['faces'])
             for face in triangles:
                 face[cap_layer]=1;face.smooth=False;face.material_index=material
         bad = [edge for edge in bm.edges if
                (not edge.is_manifold and (generate_caps or not edge.is_boundary)) or
                (edge.is_manifold and not edge.is_contiguous)]
+        # Studio imports these fine; only Marketplace upload needs watertight parts.
         if any(not vertex.is_manifold for vertex in bm.verts):
-            raise RuntimeError(PARTS[region - 1] + ' has non-manifold vertices. Fix the source topology first')
+            export_warnings.append(PARTS[region - 1] + ' has non-manifold vertices (Marketplace upload needs watertight parts)')
         if bad:
-            raise RuntimeError('%s has %d open/non-manifold/inconsistently wound edges. Fix the source or enable capping existing openings' % (PARTS[region - 1], len(bad)))
-        if any(face.calc_area() < 1e-12 for face in bm.faces):
-            raise RuntimeError(PARTS[region - 1] + ' contains a zero-area face or cap')
+            export_warnings.append('%s has %d open, non-manifold or flipped edges (Marketplace upload needs watertight parts)' % (PARTS[region - 1], len(bad)))
+        zero=sum(1 for face in bm.faces if face.calc_area() < 1e-12)
+        if zero:
+            export_warnings.append('%s has %d zero-area faces' % (PARTS[region - 1], zero))
         bm.to_mesh(mesh)
         mesh.update()
         # bmesh retains source shape-key layers while changing topology.
@@ -724,6 +731,7 @@ def check_texture_files(objects, settings, filepath, resources):
 def export_bundle(context, obj, filepath, options, active_uv=False):
     """Export a private scene; never change the user's selection or source data."""
     from . import _body_export_names,pose_preview
+    export_warnings.clear()
     pose_preview.stop()
     scene = context.scene
     frame, subframe = scene.frame_current, scene.frame_subframe
@@ -883,6 +891,7 @@ def export_bundle(context, obj, filepath, options, active_uv=False):
         from .suite_ui import prepare_export_metadata
         prepare_export_metadata(obj,parts,clones)
         convert(parts,scene.rbx_suite_uv,filepath,export_resources)
+        export_warnings.extend(export_resources.warnings)
         with context.temp_override(scene=temporary_scene, view_layer=temporary_scene.view_layers[0]):
             temporary_scene.frame_set(frame, subframe=subframe)
             depsgraph = bpy.context.evaluated_depsgraph_get()
@@ -1103,13 +1112,23 @@ class RBXAVATAR_OT_export(bpy.types.Operator, ExportHelper):
         pose_preview.stop()
         try:
             obj = source(context)
-            if obj.mode != 'OBJECT':
-                raise RuntimeError('Switch the body to Object Mode before export')
             settings = self.as_keywords(ignore=('check_existing', 'filter_glob', 'ui_tab',
                                                  'filepath', 'export_active_uv_only'))
-            result = export_bundle(context, obj, self.filepath, settings, self.export_active_uv_only)
-            for warning in texture_warnings:self.report({'WARNING'}, warning)
-            if not texture_warnings:self.report({'INFO'}, 'Avatar bundle exported; no temporary split parts remain')
+            # Edits made in Edit/Paint modes only reach the mesh in Object Mode:
+            # switch for the export and come back afterwards.
+            previous = obj.mode
+            if previous != 'OBJECT':
+                with context.temp_override(active_object=obj, object=obj):
+                    bpy.ops.object.mode_set(mode='OBJECT')
+            try:
+                result = export_bundle(context, obj, self.filepath, settings, self.export_active_uv_only)
+            finally:
+                if previous != 'OBJECT' and obj.mode == 'OBJECT':
+                    with context.temp_override(active_object=obj, object=obj):
+                        bpy.ops.object.mode_set(mode=previous)
+            notes=list(dict.fromkeys(export_warnings+texture_warnings))
+            for warning in notes:self.report({'WARNING'}, warning)
+            if not notes:self.report({'INFO'}, 'Avatar bundle exported; no temporary split parts remain')
             return result
         except Exception as exc:
             self.report({'ERROR'}, str(exc)); return {'CANCELLED'}

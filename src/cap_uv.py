@@ -104,8 +104,10 @@ def square_boundary(face,mapped):
             t=distance/lengths[-1];result[vertices[index]]=tuple((1-t)*corners[a][k]+t*corners[b][k] for k in (0,1))
     return result
 
-def triangulate_uv(bm,faces,uv):
-    """Ear clipping in the mapped UV domain preserves collinear rim vertices."""
+def triangulate_uv(bm,faces,uv,on_fallback=None):
+    """Ear clipping in the mapped UV domain preserves collinear rim vertices.
+    A cap it cannot clip cleanly is filled by Blender's own triangulation."""
+    import bmesh
     result=[]
     def cross(a,b,c):return (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])
     for face in faces:
@@ -139,8 +141,10 @@ def triangulate_uv(bm,faces,uv):
             # Retry in the cap's own best-fit plane (its Newell normal).
             normal=face.normal.normalized();helper=normal.orthogonal().normalized();other=normal.cross(helper)
             triangles,remaining=clip([(v.co.dot(helper),v.co.dot(other)) for v in vertices])
-        if triangles is None:raise ValueError('Cap UV boundary overlaps or contains coincident corners; revise the split edge loop.')
-        if direction*cross(*(points[i] for i in remaining))<=epsilon:raise ValueError('Cap UV triangulation ended in a collapsed triangle.')
+        if triangles is None or direction*cross(*(points[i] for i in remaining))<=epsilon:
+            result.extend(bmesh.ops.triangulate(bm,faces=[face],quad_method='BEAUTY',ngon_method='BEAUTY')['faces'])
+            if on_fallback:on_fallback()
+            continue
         triangles.append(tuple(remaining));layers=list(bm.loops.layers.uv.values())
         source={l.vert:{layer.name:tuple(l[layer].uv) for layer in layers} for l in loops}
         for triangle in triangles:
