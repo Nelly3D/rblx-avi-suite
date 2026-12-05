@@ -30,12 +30,78 @@ def colour(region):
 
 def source(context):
     _ensure_scene_properties()
-    obj = context.scene.rbx_avatar_source or _detect_source(context.scene) or context.active_object
+    if getattr(context.scene, 'rbx_avatar_kind', 'OBJECT') == 'COLLECTION':
+        obj = context.scene.rbx_avatar_source
+        if obj is None:
+            raise RuntimeError('Choose a Body collection that holds the body mesh')
+    else:
+        obj = context.scene.rbx_avatar_source or _detect_source(context.scene) or context.active_object
     if obj is None or obj.type != 'MESH':
         raise RuntimeError('Choose your body mesh in the Body field')
     if obj.library or obj.data.library:
         raise RuntimeError('Make the source object and mesh local before assigning regions')
     return obj
+
+
+def body_collection(scene=None):
+    """The chosen body collection, or None when the Body is a single object."""
+    scene = scene or bpy.context.scene
+    if getattr(scene, 'rbx_avatar_kind', 'OBJECT') != 'COLLECTION':
+        return None
+    return getattr(scene, 'rbx_avatar_collection', None)
+
+
+def is_body_piece(obj):
+    """A mesh in the body collection that belongs to the body itself.
+
+    Cages, attachments, generated or temporary copies and add-on helpers in
+    the same collection are left out.
+    """
+    if obj.type != 'MESH' or is_export_asset(obj) or obj.library:
+        return False
+    if obj.name.lower().startswith('std_cage') or obj.name.endswith(('_InnerCage', '_OuterCage')):
+        return False
+    return not any(obj.get(key) for key in (
+        OWNER, 'rbx_body_region', '_rbx_temporary_export', '_rbx_preparation_backup',
+        '_rbx_accessory_preview', '_rbx_cage_preview', '_rbx_normal_donor', 'rbx_cage_guides',
+        '_rbx_cage_fitted_wire', '_rbx_cage_applied_wire', '_rbx_export_result'))
+
+
+def main_piece(collection):
+    """The piece that keeps the body's settings (FACS, rig link, results)."""
+    pieces = [obj for obj in collection.all_objects if is_body_piece(obj)]
+    if not pieces:
+        return None
+    from .suite_ui import is_facs
+    return max(pieces, key=lambda obj: (any(is_facs(key) for key in obj.keys()),
+                                        obj.data.attributes.get(REGION) is not None,
+                                        len(obj.data.polygons), obj.name))
+
+
+def members(obj, scene=None):
+    """Every mesh that makes up the body: the Body object, or all pieces of the
+    Body collection with the main piece first. Parts are assigned per face in
+    each piece, and export joins them as if they were one mesh."""
+    if obj is None:
+        return []
+    scene = scene or bpy.context.scene
+    collection = body_collection(scene)
+    if collection is None or obj != getattr(scene, 'rbx_avatar_source', None):
+        return [obj]
+    from . import prepared_avatar
+    if prepared_avatar.collection_for(obj):
+        return [obj]
+    return [obj] + sorted((item for item in collection.all_objects
+                           if item != obj and is_body_piece(item)), key=lambda item: item.name)
+
+
+def editing(context, body=None):
+    """Body pieces open in Edit Mode, or [] when the body is not being edited."""
+    body = body if body is not None else getattr(context.scene, 'rbx_avatar_source', None)
+    if body is None or context.mode != 'EDIT_MESH':
+        return []
+    pieces = [obj for obj in members(body, context.scene) if obj.mode == 'EDIT']
+    return pieces if context.edit_object in pieces else []
 
 
 def _groups(obj):
@@ -89,6 +155,13 @@ def counts(obj):
     if collection:
         parts=prepared_avatar.body_parts(collection)
         return [0]+[len(parts[name].data.polygons) if name in parts else 0 for name in PARTS]
+    pieces = members(obj)
+    if len(pieces) > 1:
+        return [sum(values) for values in zip(*(_piece_counts(piece) for piece in pieces))]
+    return _piece_counts(obj)
+
+
+def _piece_counts(obj):
     result = [0] * 16
     if obj.mode == 'EDIT':
         bm = bmesh.from_edit_mesh(obj.data)
@@ -107,6 +180,105 @@ def counts(obj):
 
 
 def _normal_snapshot(context, obj):
+    pieces = members(obj, context.scene)
+    if len(pieces) > 1:
+        return _joined_snapshot(context, obj, pieces)
+    return _piece_snapshot(context, obj)
+
+
+def _rest_world(obj):
+    """World matrix with the rig at rest, for pieces parented to a bone."""
+    parent = obj.parent
+    if parent is None or parent.type != 'ARMATURE' or obj.parent_type != 'BONE' or obj.parent_bone not in parent.data.bones:
+        return obj.matrix_world.copy()
+    bone = parent.data.bones[obj.parent_bone]
+    return (parent.matrix_world @ bone.matrix_local @ Matrix.Translation((0, bone.length, 0))
+            @ obj.matrix_parent_inverse @ obj.matrix_basis)
+
+
+def _joined_snapshot(context, obj, pieces):
+    """Like _piece_snapshot for a body collection: every piece is evaluated
+    with its own live modifiers (Armature off) and joined into one temporary
+    mesh in the main piece's space, exactly as if the pieces were loose parts
+    of one body mesh. The joined mesh is returned as the evaluated mesh."""
+    temporary = []
+    meshes = []
+    keep = None
+    to_main = obj.matrix_world.inverted_safe()
+    main_uvs = [layer.name for layer in obj.data.uv_layers]
+    rigs = _related_rigs(obj)
+    try:
+        for piece in pieces:
+            evaluation = piece.copy()
+            temporary.append(evaluation)
+            context.scene.collection.objects.link(evaluation)
+            evaluation.hide_viewport = False
+            for modifier in evaluation.modifiers:
+                if modifier.type == 'ARMATURE':
+                    modifier.show_viewport = False
+            context.view_layer.update()
+            depsgraph = context.evaluated_depsgraph_get()
+            mesh = bpy.data.meshes.new_from_object(evaluation.evaluated_get(depsgraph),
+                                                 preserve_all_data_layers=True, depsgraph=depsgraph)
+            evaluation.data = mesh
+            meshes.append(mesh)
+            if not mesh.polygons:
+                raise RuntimeError(piece.name + ': its modifiers leave no faces to export')
+            world = _rest_world(piece)
+            matrix = (to_main @ world).to_3x3()
+            normal_matrix = matrix.inverted_safe().transposed()
+            stored = mesh.attributes.new('_rbx_join_normal', 'FLOAT_VECTOR', 'CORNER')
+            for item, normal in zip(stored.data, mesh.corner_normals):
+                item.vector = (normal_matrix @ normal.vector).normalized()
+            if piece != obj:
+                # A piece that follows a bone through its parent (no weights)
+                # gets that bone as its only weight, as it would inside the body.
+                if (not any(m.type == 'ARMATURE' for m in piece.modifiers) and piece.parent in rigs
+                        and piece.parent_type == 'BONE' and piece.parent_bone):
+                    group = evaluation.vertex_groups.get(piece.parent_bone) or evaluation.vertex_groups.new(name=piece.parent_bone)
+                    group.add(range(len(mesh.vertices)), 1., 'REPLACE')
+                # UV maps join by name: match the main piece's maps by order.
+                layers = list(mesh.uv_layers)
+                if len(layers) == len(main_uvs):
+                    for layer, name in zip(layers, main_uvs):
+                        if layer.name != name:
+                            layer.name = '_rbx_uv_' + name
+                    for layer, name in zip(layers, main_uvs):
+                        layer.name = name
+                evaluation.parent = None
+                evaluation.matrix_world = world
+        main = temporary[0]
+        for modifier in list(main.modifiers):
+            if modifier.type != 'ARMATURE':
+                main.modifiers.remove(modifier)
+        with context.temp_override(active_object=main, object=main, selected_objects=temporary,
+                                   selected_editable_objects=temporary):
+            if bpy.ops.object.join() != {'FINISHED'}:
+                raise RuntimeError('Could not combine the body collection')
+        joined = main.data
+        stored = joined.attributes['_rbx_join_normal']
+        normals = [tuple(item.vector) for item in stored.data]
+        joined.attributes.remove(stored)
+        coordinates = [tuple(vertex.co) for vertex in joined.vertices]
+        if joined.attributes.get(REGION) is None:
+            raise RuntimeError('Assign body parts first')
+        joined.name = '_RBX Evaluated Body'
+        keep = joined
+        return normals, coordinates, joined
+    finally:
+        for item in temporary:
+            try:
+                meshes.append(item.data)
+                bpy.data.objects.remove(item, do_unlink=True)
+            except ReferenceError:
+                pass  # joined into the main piece
+        for mesh in set(meshes):
+            if mesh != keep and mesh.users == 0:
+                bpy.data.meshes.remove(mesh)
+        context.view_layer.update()
+
+
+def _piece_snapshot(context, obj):
     """Evaluate the body's live modifier stack (Armature off) without applying it.
 
     Returns (corner normals, vertex coordinates, mesh). mesh is None when the
@@ -455,9 +627,11 @@ def _overlay_changed(scene,depsgraph):
     global _overlay_revision
     obj=getattr(scene,'rbx_avatar_source',None)
     if not obj:return
+    watched=set()
+    for piece in members(obj,scene):watched.update((piece,piece.data))
     for update in depsgraph.updates:
         original=getattr(update.id,'original',update.id)
-        if original in (obj,obj.data) and update.is_updated_geometry:
+        if original in watched and update.is_updated_geometry:
             _overlay_revision+=1;return
 
 def _overlay_geometry(obj,context):
@@ -488,26 +662,35 @@ def _overlay_geometry(obj,context):
 def _draw_overlay():
     context=bpy.context;scene=context.scene;obj=getattr(scene,'rbx_avatar_source',None)
     regions=getattr(scene,'rbx_avatar_colours',False);edges=getattr(scene,'rbx_assignment_mode','FACES')=='CUTS'
-    if not (regions or edges) or obj is None or obj.type!='MESH' or not obj.visible_get():return
+    if not (regions or edges) or obj is None or obj.type!='MESH':return
+    pieces=[piece for piece in members(obj,scene) if piece.visible_get()]
+    if not pieces:return
     import gpu
     from gpu_extras.batch import batch_for_shader
-    key=(scene.as_pointer(),context.view_layer.as_pointer(),obj.as_pointer(),obj.data.as_pointer(),obj.mode,_overlay_revision,scene.rbx_avatar_opacity)
+    key=(scene.as_pointer(),context.view_layer.as_pointer(),tuple((p.as_pointer(),p.data.as_pointer(),p.mode) for p in pieces),_overlay_revision,scene.rbx_avatar_opacity)
     if _overlay_cache.get('key')!=key:
-        vertices,colours,cuts=_overlay_geometry(obj,context)
         shader=gpu.shader.from_builtin('SMOOTH_COLOR');line=gpu.shader.from_builtin('UNIFORM_COLOR')
-        _overlay_cache.clear();_overlay_cache.update(key=key,shader=shader,line=line,
-            batch=batch_for_shader(shader,'TRIS',{'pos':vertices,'color':colours}) if vertices else None,
-            edges=batch_for_shader(line,'LINES',{'pos':cuts}) if cuts else None)
+        batches=[]
+        for piece in pieces:
+            vertices,colours,cuts=_overlay_geometry(piece,context)
+            batches.append((batch_for_shader(shader,'TRIS',{'pos':vertices,'color':colours}) if vertices else None,
+                            batch_for_shader(line,'LINES',{'pos':cuts}) if cuts else None))
+        _overlay_cache.clear();_overlay_cache.update(key=key,shader=shader,line=line,batches=batches)
     gpu.state.blend_set('ALPHA');gpu.state.depth_test_set('LESS_EQUAL');gpu.state.depth_mask_set(False)
     try:
-        with gpu.matrix.push_pop():
-            gpu.matrix.multiply_matrix(obj.matrix_world)
-            if regions and _overlay_cache['batch']:_overlay_cache['batch'].draw(_overlay_cache['shader'])
-            if edges and _overlay_cache['edges']:
-                _overlay_cache['line'].bind();_overlay_cache['line'].uniform_float('color',(1,.2,.75,1));gpu.state.line_width_set(2)
-                _overlay_cache['edges'].draw(_overlay_cache['line'])
+        for piece,(batch,cuts) in zip(pieces,_overlay_cache['batches']):
+            with gpu.matrix.push_pop():
+                gpu.matrix.multiply_matrix(piece.matrix_world)
+                if regions and batch:batch.draw(_overlay_cache['shader'])
+                if edges and cuts:
+                    _overlay_cache['line'].bind();_overlay_cache['line'].uniform_float('color',(1,.2,.75,1));gpu.state.line_width_set(2)
+                    cuts.draw(_overlay_cache['line'])
     finally:
         gpu.state.line_width_set(1);gpu.state.depth_mask_set(True);gpu.state.depth_test_set('NONE');gpu.state.blend_set('NONE')
+
+
+def _selected_faces(obj):
+    return sum(face.select for face in bmesh.from_edit_mesh(obj.data).faces)
 
 
 class RBXAVATAR_OT_assign(bpy.types.Operator):
@@ -518,11 +701,14 @@ class RBXAVATAR_OT_assign(bpy.types.Operator):
 
     def execute(self, context):
         try:
-            obj = source(context)
-            if obj.mode != 'EDIT' or context.edit_object != obj:
+            pieces = editing(context, source(context))
+            if not pieces:
                 raise RuntimeError('Edit the body mesh and select faces')
             region = 0 if self.clear else int(context.scene.rbx_avatar_part)
-            n = assign_faces(obj, region)
+            chosen = [obj for obj in pieces if _selected_faces(obj)]
+            if not chosen:
+                raise RuntimeError('Select faces in Edit Mode first')
+            n = sum(assign_faces(obj, region) for obj in chosen)
             _redraw()
             self.report({'INFO'}, '%d faces assigned' % n)
             return {'FINISHED'}
@@ -538,17 +724,18 @@ class RBXAVATAR_OT_select(bpy.types.Operator):
 
     def execute(self, context):
         try:
-            obj = source(context)
-            if obj.mode != 'EDIT' or context.edit_object != obj:
+            pieces = editing(context, source(context))
+            if not pieces:
                 raise RuntimeError('Edit the body mesh first')
-            bm = bmesh.from_edit_mesh(obj.data)
-            layer = bm.faces.layers.int.get(REGION)
             region = 0 if self.unassigned else int(context.scene.rbx_avatar_part)
             context.tool_settings.mesh_select_mode = (False, False, True)
-            for face in bm.faces:
-                face.select_set((face[layer] if layer else 0) == region)
-            bm.select_flush_mode()
-            bmesh.update_edit_mesh(obj.data, destructive=False)
+            for obj in pieces:
+                bm = bmesh.from_edit_mesh(obj.data)
+                layer = bm.faces.layers.int.get(REGION)
+                for face in bm.faces:
+                    face.select_set((face[layer] if layer else 0) == region)
+                bm.select_flush_mode()
+                bmesh.update_edit_mesh(obj.data, destructive=False)
             return {'FINISHED'}
         except Exception as exc:
             self.report({'ERROR'}, str(exc)); return {'CANCELLED'}
@@ -1158,7 +1345,7 @@ def _initialize_previews_when_ready():
         return .1
     _ensure_scene_properties()
     for scene in bpy.data.scenes:
-        if scene.rbx_avatar_source is None:
+        if scene.rbx_avatar_source is None and scene.rbx_avatar_kind == 'OBJECT':
             _detect_source(scene)
         from .suite_ui import body_updated
         body_updated(scene,None)
@@ -1169,6 +1356,12 @@ def _initialize_previews_when_ready():
 def _ensure_scene_properties():
     definitions = {
         'source': PointerProperty(name='Body Mesh', type=bpy.types.Object, poll=lambda self, obj: obj.type == 'MESH', update=lambda self,context: __import__(__package__+'.suite_ui',fromlist=['body_updated']).body_updated(self,context)),
+        'kind': EnumProperty(name='Body Type', items=[
+            ('OBJECT', 'Object', 'The body is one mesh object', 'OBJECT_DATA', 0),
+            ('COLLECTION', 'Collection', 'The body is a collection of meshes, such as the body, eyes, teeth and tongue', 'OUTLINER_COLLECTION', 1)],
+            update=lambda self, context: _collection_changed(self)),
+        'collection': PointerProperty(name='Body Collection', type=bpy.types.Collection,
+            update=lambda self, context: _collection_changed(self)),
         'part': EnumProperty(name='Body Part', items=[(str(i), name, '') for i, name in enumerate(PARTS, 1)]),
         'colours': BoolProperty(name='Show Region Colours', default=False, update=lambda self, context: _redraw()),
         'opacity': FloatProperty(name='Overlay Opacity', default=.65, min=.05, max=1., update=lambda self, context: _redraw()),
@@ -1180,6 +1373,16 @@ def _ensure_scene_properties():
         attribute = 'rbx_avatar_' + name
         if not hasattr(bpy.types.Scene, attribute):
             setattr(bpy.types.Scene, attribute, definition)
+
+
+def _collection_changed(scene):
+    if getattr(scene, 'rbx_avatar_kind', 'OBJECT') == 'COLLECTION':
+        collection = scene.rbx_avatar_collection
+        main = main_piece(collection) if collection else None
+        if main != scene.rbx_avatar_source:
+            scene.rbx_avatar_source = main
+    _overlay_cache.clear()
+    _redraw()
 
 
 def _detect_source(scene):
@@ -1265,7 +1468,7 @@ def _cleanup_registration(remove_stale=False):
         if old is not None and (remove_stale or old.__module__ == __name__):
             bpy.utils.unregister_class(old)
     if not any(_registered_class(cls) is not None for cls in CLASSES):
-        for name in ('source', 'part', 'colours', 'legend', 'opacity', 'export_scope', 'export_collection', 'cap_existing', 'require_all'):
+        for name in ('source', 'kind', 'collection', 'part', 'colours', 'legend', 'opacity', 'export_scope', 'export_collection', 'cap_existing', 'require_all'):
             attribute = 'rbx_avatar_' + name
             if hasattr(bpy.types.Scene, attribute):
                 delattr(bpy.types.Scene, attribute)

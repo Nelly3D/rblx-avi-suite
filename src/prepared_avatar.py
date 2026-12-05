@@ -74,7 +74,8 @@ def prepare(context,mode='COPY',hide_originals=True):
     if context.mode not in {'OBJECT','POSE'}:raise RuntimeError('Finish editing the mesh or bones first')
     missing=[a.PARTS[i-1] for i,n in enumerate(a.counts(body)) if i and not n]
     if missing:raise RuntimeError('Missing body regions: '+', '.join(missing))
-    assets=set(a.export_assets(context,body))|{body}
+    assets=set(a.export_assets(context,body))|set(a.members(body,scene))
+    old_kind=scene.rbx_avatar_kind
     if rig not in assets:raise RuntimeError('The body is linked to a different rig; choose its rig in Export Avatar')
     previous=collection_for(body)
     if previous:assets.update(body_parts(previous).values())
@@ -164,6 +165,8 @@ def prepare(context,mode='COPY',hide_originals=True):
             elif hide_originals:
                 for obj in assets:
                     if obj.name in context.view_layer.objects:obj.hide_set(True)
+            # The result is one set of separated parts, chosen as an object.
+            scene.rbx_avatar_kind='OBJECT'
             scene.rbx_avatar_source=newbody;scene.rbc_armature=newrig
             scene.rbx_export_current_body_pose=False
             from .attachment_setup import show_attachment_collection
@@ -190,6 +193,7 @@ def prepare(context,mode='COPY',hide_originals=True):
                 else:obj['_rbx_preparation_backup']=original_flags[obj]
             if previous and previous.name not in scene.collection.children:scene.collection.children.link(previous)
             if backup:bpy.data.collections.remove(backup,do_unlink=True)
+            scene.rbx_avatar_kind=old_kind
             scene.rbx_avatar_source=body;scene.rbc_armature=rig;scene.rbx_attachment_set=old_set
             scene.rbx_suite_uv=old_mode;scene.rbx_export_caps=old_caps;scene.rbx_export_current_body_pose=old_pose
             scene.rbx_face_root_override=old_root

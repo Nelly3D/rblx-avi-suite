@@ -341,22 +341,30 @@ class RBC_OT_select_excess_weights(bpy.types.Operator):
             return {'CANCELLED'}
         if context.object and context.object.mode!='OBJECT':
             bpy.ops.object.mode_set(mode='OBJECT')
-        indices=weighted_vertices(mesh,rig)
+        from ..avatar_parts import members
+        # Every piece of a body collection that uses this rig is checked.
+        pieces=[piece for piece in members(mesh,context.scene) if piece==mesh or (
+            piece.name in context.view_layer.objects and not piece.hide_viewport and
+            any(mod.type=='ARMATURE' and mod.object==rig for mod in piece.modifiers))]
+        found={piece:weighted_vertices(piece,rig) for piece in pieces}
         bpy.ops.object.select_all(action='DESELECT')
-        mesh.hide_set(False)
-        mesh.select_set(True)
+        for piece in pieces:
+            piece.hide_set(False)
+            piece.select_set(True)
         context.view_layer.objects.active=mesh
         context.scene.tool_settings.mesh_select_mode=(True,False,False)
         bpy.ops.object.mode_set(mode='EDIT')
-        edit=bmesh.from_edit_mesh(mesh.data)
-        for face in edit.faces:face.select_set(False)
-        for edge in edit.edges:edge.select_set(False)
-        edit.verts.ensure_lookup_table()
-        for vertex in edit.verts:vertex.select_set(vertex.index in indices)
-        edit.select_history.clear()
-        edit.select_flush_mode()
-        bmesh.update_edit_mesh(mesh.data,loop_triangles=False,destructive=False)
-        self.report({'INFO'},f'Selected {len(indices)} vertices on {mesh.name}')
+        for piece,indices in found.items():
+            edit=bmesh.from_edit_mesh(piece.data)
+            for face in edit.faces:face.select_set(False)
+            for edge in edit.edges:edge.select_set(False)
+            edit.verts.ensure_lookup_table()
+            for vertex in edit.verts:vertex.select_set(vertex.index in indices)
+            edit.select_history.clear()
+            edit.select_flush_mode()
+            bmesh.update_edit_mesh(piece.data,loop_triangles=False,destructive=False)
+        total=sum(len(indices) for indices in found.values())
+        self.report({'INFO'},f'Selected {total} vertices on {mesh.name}' if len(pieces)==1 else f'Selected {total} vertices on {len(pieces)} body pieces')
         return {'FINISHED'}
 
 

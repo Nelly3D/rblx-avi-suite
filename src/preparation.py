@@ -96,6 +96,8 @@ def prepare(context, body, rig, mode='COPY', hide_originals=True):
     names, parents = facial_region(rig, context.scene)
     from . import attachments
     assets = {rig, body}
+    pieces = avatar_parts.members(body, context.scene)
+    assets.update(pieces)
     assets.update(item for item in avatar_parts.export_assets(context, body) if item.type in {'MESH', 'EMPTY'})
     unbound = {}
     for marker in assets:
@@ -198,6 +200,16 @@ def prepare(context, body, rig, mode='COPY', hide_originals=True):
             from .attachment_setup import show_attachment_collection
             show_attachment_collection(scene, scene.rbx_attachment_markers)
         repair_manifest(new_rig)
+        if len(pieces) > 1 and mode != 'UPDATE':
+            # Keep the copied body pieces together as the new Body collection.
+            old_collection = scene.rbx_avatar_collection
+            body_set = bpy.data.collections.new((old_collection.name if old_collection else 'Body') + ' Rest Pose')
+            collection.children.link(body_set)
+            for old in pieces:
+                new = replacement[old]
+                body_set.objects.link(new)
+                if new.name in collection.objects:collection.objects.unlink(new)
+            scene.rbx_avatar_collection = body_set
         scene.rbx_avatar_source = new_body
         scene.rbc_armature = new_rig
         for obj in context.selected_objects:obj.select_set(False)

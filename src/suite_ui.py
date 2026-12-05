@@ -113,9 +113,16 @@ def choose_region(self,context):
 
 class RBXSUITE_OT_active(bpy.types.Operator):
     bl_idname='rbx_suite.use_active';bl_label='Use Active Object';bl_options={'REGISTER','UNDO'}
-    bl_description='Use the active selected mesh or armature for this input'
+    bl_description='Use the active selected mesh or armature for this input (for a Body collection, the collection of the active object)'
     target:bpy.props.EnumProperty(items=[('BODY','Body',''),('RIG','Rig','')])
     def execute(self,context):
+        if self.target=='BODY' and context.scene.rbx_avatar_kind=='COLLECTION':
+            obj=context.view_layer.objects.active
+            collection=obj.users_collection[0] if obj and obj.select_get() and obj.users_collection else context.collection
+            if not collection or collection==context.scene.collection:
+                self.report({'ERROR'},'Select an object in the body collection first');return {'CANCELLED'}
+            context.scene.rbx_avatar_collection=collection
+            return {'FINISHED'}
         obj=context.view_layer.objects.active;kind='MESH' if self.target=='BODY' else 'ARMATURE'
         if not obj or not obj.select_get() or obj.type!=kind:
             self.report({'ERROR'},'Select an active '+('body mesh' if kind=='MESH' else 'armature')+' first');return {'CANCELLED'}
@@ -129,10 +136,14 @@ class RBXSUITE_OT_edit_body(bpy.types.Operator):
     def execute(self,context):
         from . import avatar_parts as a
         body=a.source(context)
-        if context.edit_object==body:bpy.ops.object.mode_set(mode='OBJECT')
+        if a.editing(context,body):bpy.ops.object.mode_set(mode='OBJECT')
         else:
             if context.object and context.object.mode!='OBJECT':bpy.ops.object.mode_set(mode='OBJECT')
             for obj in context.selected_objects:obj.select_set(False)
+            # A body collection opens every piece in Edit Mode together.
+            for piece in a.members(body,context.scene):
+                if piece.name in context.view_layer.objects and not piece.hide_viewport:
+                    piece.hide_set(False);piece.select_set(True)
             body.hide_set(False);body.select_set(True);context.view_layer.objects.active=body
             bpy.ops.object.mode_set(mode='EDIT');context.tool_settings.mesh_select_mode=(False,True,False) if context.scene.rbx_assignment_mode=='CUTS' else (False,False,True)
         return {'FINISHED'}
@@ -177,7 +188,11 @@ def input_row(layout,label,enabled=True):
 
 
 def object_input(layout,scene,name,label,target):
-    row=input_row(layout,label);row.prop(scene,name,text='')
+    row=input_row(layout,label)
+    if target=='BODY':
+        row.prop(scene,'rbx_avatar_kind',text='',icon_only=True)
+        if scene.rbx_avatar_kind=='COLLECTION':name='rbx_avatar_collection'
+    row.prop(scene,name,text='')
     button=row.row(align=True);button.operator('rbx_suite.use_active',text='',icon='RESTRICT_SELECT_OFF').target=target
 
 def draw_assignments(l,context):
@@ -194,7 +209,7 @@ def draw_assignments(l,context):
             for name,obj in prepared_avatar.body_parts(prepared).items():
                 row=section.row();row.label(text=name,icon='OUTLINER_OB_MESH');row.label(text=f'{len(obj.data.polygons)} faces')
             return
-        editing = context.edit_object == body and context.mode == 'EDIT_MESH'
+        editing = bool(a.editing(context, body))
         section.operator('rbx_suite.edit_body', text='Exit Edit Mode' if editing else 'Enter Edit Mode', icon='EDITMODE_HLT')
         display = section
         section = section.column()
@@ -202,17 +217,17 @@ def draw_assignments(l,context):
         from . import region_tools
         section.prop(s,'rbx_assignment_mode',expand=True)
         if s.rbx_assignment_mode=='CUTS':
-            row=section.row(align=True);row.enabled=context.edit_object==body;row.operator('rbx_suite.cut_edges',text='Mark Edges');row.operator('rbx_suite.cut_edges',text='Clear Edges').clear=True
+            row=section.row(align=True);row.enabled=editing;row.operator('rbx_suite.cut_edges',text='Mark Edges');row.operator('rbx_suite.cut_edges',text='Clear Edges').clear=True
             section.operator('rbx_suite.pick_section',text='Pick a Section',icon='FACESEL')
         region_tools.draw_parts(section,context,values)
         section.label(text='Shift-click a part to assign selection')
-        row=section.row(align=True);row.enabled=context.edit_object==body
+        row=section.row(align=True);row.enabled=editing
         row.operator('rbx_suite.assign_section',text='Assign Selection');row.operator('rbx_suite.assign_next',text='Assign & Next')
-        row=section.row(align=True);row.enabled=context.edit_object==body
+        row=section.row(align=True);row.enabled=editing
         row.operator('rbx_avatar.select',text='Select Faces');row.operator('rbx_suite.assign_section',text='Clear').clear=True
         row.operator('rbx_suite.next_region',text='',icon='TRIA_DOWN')
         if values[0]:section.operator('rbx_avatar.select',text=f'{values[0]} Unassigned Faces',icon='ERROR').unassigned=True
-        row=section.row();row.enabled=context.edit_object==body
+        row=section.row();row.enabled=editing
         row.operator('rbx_suite.head_shells',text='Include Loose Head Pieces',icon='MESH_UVSPHERE')
         row=display.row(align=True);row.prop(s,'rbx_avatar_colours',text='Region Colours')
         if s.rbx_avatar_colours:row.prop(s,'rbx_avatar_opacity',text='Opacity',slider=True)
@@ -228,7 +243,9 @@ class RBXSUITE_PT_body(bpy.types.Panel):
         if not hasattr(s,'rbx_avatar_source'):return
         object_input(l,s,'rbx_avatar_source','Body','BODY')
         body=s.rbx_avatar_source
-        if not body:return
+        if not body:
+            if s.rbx_avatar_kind=='COLLECTION' and s.rbx_avatar_collection:l.label(text='No body mesh in this collection',icon='ERROR')
+            return
         draw_assignments(l,context)
         from . import tri_budget
         values=_counts.get(body.as_pointer()) or __import__(__package__+'.avatar_parts',fromlist=['counts']).counts(body)
