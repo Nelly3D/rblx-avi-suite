@@ -145,3 +145,62 @@ def migrate(scene):
     settings.marker_backup_valid=False
     settings.saved_timeline_markers=''
     sync_markers(scene,obj,enabled=settings.create_markers)
+
+
+def _pose_actions(obj, scene):
+    actions = [current_action(scene)]
+    body = getattr(obj, 'body', obj)
+    keys = getattr(getattr(body, 'data', None), 'shape_keys', None)
+    if keys and keys.animation_data:
+        actions.append(keys.animation_data.action)
+    return [action for action in dict.fromkeys(actions) if action]
+
+
+def renumber(obj, scene, order_key):
+    """Reorder the pose list in place and move each pose's keys and markers with it.
+
+    The same frame numbers are reused, so keys on other frames are never touched.
+    Nothing changes when an action holding the poses can't be edited.
+    """
+    import json
+    from ...facs_workflow import store
+    from ...facs_keys import _curves
+    obj = store(obj, scene)
+    rows = entries(obj)
+    frames = [frame for frame, _, _ in rows]
+    ordered = sorted(rows, key=lambda row: order_key(row[2]))
+    moved = {row[0]: frame for row, frame in zip(ordered, frames) if row[0] != frame}
+    if not moved:
+        return {}
+    actions = _pose_actions(obj, scene)
+    if any(not action.is_editable for action in actions):
+        return {}
+    names = {frame: name for frame, _, name in rows}
+    for action in actions:
+        for curve in _curves(action):
+            changed = False
+            for key in curve.keyframe_points:
+                frame = round(key.co.x)
+                if abs(key.co.x - frame) < 1e-4 and frame in moved:
+                    delta = moved[frame] - key.co.x
+                    key.co.x += delta
+                    key.handle_left.x += delta
+                    key.handle_right.x += delta
+                    changed = True
+            if changed:
+                curve.update()
+        markers = [m for m in action.pose_markers if m.frame in moved and m.name == names[m.frame]]
+        for marker in markers:
+            marker.frame = moved[marker.frame]
+        owned_key = '_rbx_owned_pose_markers'
+        if owned_key in action:
+            owned = [[name, moved.get(frame, frame) if names.get(frame) == name else frame]
+                     for name, frame in json.loads(action[owned_key])]
+            action[owned_key] = json.dumps(sorted(owned))
+    markers = [m for m in scene.timeline_markers if m.frame in moved and m.name == names[m.frame]]
+    for marker in markers:
+        marker.frame = moved[marker.frame]
+    if scene.frame_subframe == 0 and scene.frame_current in moved:
+        scene.frame_set(moved[scene.frame_current])
+    synchronize(obj, scene, [row[2] for row in ordered], frames)
+    return moved

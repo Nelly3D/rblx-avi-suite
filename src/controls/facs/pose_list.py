@@ -2,7 +2,7 @@
 import re
 
 import bpy
-from .pose_data import entries, append_pose, disabled_poses, preference_owner, sync_markers, DISABLED_KEY
+from .pose_data import entries, append_pose, renumber, disabled_poses, preference_owner, sync_markers, DISABLED_KEY
 
 _signature = None
 _allowed = ()
@@ -465,6 +465,8 @@ class ROBLOXFACS_OT_manage_poses(bpy.types.Operator):
                 context.scene.frame_end = max(context.scene.frame_end, frame)
         for name in removed:
             del obj[existing[name]]
+        # Keep every list in category order, moving keyed poses with their frames.
+        renumber(obj, context.scene, pose_sort_key)
         sync_markers(context.scene, obj)
         refresh(context)
         return {'FINISHED'}
