@@ -287,7 +287,9 @@ class RBXSUITE_PT_rig(bpy.types.Panel):
         from .controls.v4 import draw_panel
         l=self.layout;s=context.scene
         l.use_property_split=True;l.use_property_decorate=False
-        if not s.rbc_edit_shape:
+        from .avatar_rig import avatar_rig
+        # Once a rig is tagged it is found on its own, and so is its face root.
+        if not s.rbc_edit_shape and avatar_rig(context) is None:
             object_input(l,s,'rbc_armature','Rig','RIG')
             root=input_row(l,'Face Root Joint',enabled=bool(s.rbc_armature))
             if s.rbc_armature:
@@ -329,19 +331,13 @@ class RBXSUITE_PT_face(bpy.types.Panel):
         from . import pose_mix
         pose_mix.draw(l,context)
 
-def _marker_menu_action(context):
-    """The rig Action the FACS marker toggle applies to, or None to hide it."""
+def facs_marker_action(context):
+    """The avatar rig's current Action when it has FACS poses, else None."""
     from .controls.facs import pose_data, pose_list
-
-    space = context.space_data
-    if not space or getattr(space, 'mode', None) != 'ACTION':
+    from .avatar_rig import avatar_rig
+    if avatar_rig(context) is None:
         return None
-    scene = context.scene
-    settings = getattr(scene, 'roblox_facs_settings', None)
-    rig = getattr(scene, 'rbc_armature', None) or (settings.root_armature if settings else None)
-    if not rig or context.object != rig:
-        return None
-    action = pose_data.current_action(scene)
+    action = pose_data.current_action(context.scene)
     if not action or not pose_data.entries(pose_list.active(context)):
         return None
     return action
@@ -383,54 +379,14 @@ def _facs_markers_set(action, value):
         set_facs_markers(bpy.context, bool(value))
 
 
-def draw_marker_menu_facs(self, context):
-    from . import pose_preview
-    from .controls.facs import pose_data, pose_list
-
-    action = _marker_menu_action(context)
-    if action is None:
-        return
-    selected = _facs_markers_get(action)
-    row = self.layout.row()
-    row.enabled = action.is_editable and not pose_preview.running() and (
-        selected or bool(pose_data.enabled_entries(pose_list.active(context))))
-    row.prop(action, 'rbx_show_facs_markers')
-
-
-def draw_action_menu_sort(self, context):
-    from . import pose_preview
-    from .controls.facs import pose_list
-    # Only on the rig's FACS Action, and only while its poses are not sorted yet.
-    if _marker_menu_action(context) is None or not pose_list.needs_sort(context):
-        return
-    self.layout.separator()
-    row = self.layout.row()
-    row.enabled = not pose_preview.running()
-    row.operator('roblox_facs.sort_poses', icon='SORTSIZE')
-
-
 def register_marker_menu():
     bpy.types.Action.rbx_show_facs_markers = bpy.props.BoolProperty(
         name='Show Roblox FACS Markers',
         description="Show FACS pose labels as pose markers on the rig's current Action",
         get=_facs_markers_get, set=_facs_markers_set, options={'SKIP_SAVE'})
-    menu = getattr(bpy.types, 'DOPESHEET_MT_marker', None)
-    if menu is not None:
-        menu.remove(draw_marker_menu_facs)
-        menu.append(draw_marker_menu_facs)
-    action_menu = getattr(bpy.types, 'DOPESHEET_MT_action', None)
-    if action_menu is not None:
-        action_menu.remove(draw_action_menu_sort)
-        action_menu.append(draw_action_menu_sort)
 
 
 def unregister_marker_menu():
-    menu = getattr(bpy.types, 'DOPESHEET_MT_marker', None)
-    if menu is not None:
-        menu.remove(draw_marker_menu_facs)
-    action_menu = getattr(bpy.types, 'DOPESHEET_MT_action', None)
-    if action_menu is not None:
-        action_menu.remove(draw_action_menu_sort)
     if hasattr(bpy.types.Action, 'rbx_show_facs_markers'):
         del bpy.types.Action.rbx_show_facs_markers
 
