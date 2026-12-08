@@ -242,7 +242,6 @@ def draw_panel(layout,context):
     if context.scene.rbc_edit_shape:return draw_generated(layout,context)
     obj=selected_rig(context)
     if not obj:__import__(__package__.split('.controls')[0]+'.avatar_rig',fromlist=['x']).draw_needed(layout,context);return
-    __import__(__package__.split('.controls')[0]+'.avatar_rig',fromlist=['x']).draw_current(layout,context)
     from .maintenance import live_controls
     if obj.get('rbc_manifest') and not live_controls(obj):
         layout.label(text='Imported rig: controls are not active',icon='INFO')

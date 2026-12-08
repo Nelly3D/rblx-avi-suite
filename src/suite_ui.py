@@ -262,14 +262,8 @@ class RBXSUITE_PT_main(bpy.types.Panel):
         l=self.layout;s=context.scene
         l.use_property_split=True;l.use_property_decorate=False
         if not hasattr(s,'rbx_avatar_source'):return
-        object_input(l,s,'rbc_armature','Rig','RIG')
-        root=input_row(l,'Face Root Joint',enabled=bool(s.rbc_armature))
-        if s.rbc_armature:
-            root.prop_search(s,'rbx_face_root_override',s.rbc_armature.data,'bones',text='')
-        else:root.prop(s,'rbx_face_root_override',text='')
-        root.operator('rbx_suite.find_face_root',text='',icon='VIEWZOOM')
+        if not s.rbc_armature:l.label(text='Choose the Rig in the Rigging panel',icon='INFO')
         if not s.rbx_avatar_source:l.label(text='Choose the Body in the Body panel',icon='INFO')
-        l.separator()
         from . import prepared_avatar
         prepared=prepared_avatar.collection_for(s.rbx_avatar_source)
         options=l.column();options.use_property_split=False
@@ -291,8 +285,17 @@ class RBXSUITE_PT_rig(bpy.types.Panel):
     bl_options={'DEFAULT_CLOSED'}
     def draw(self,context):
         from .controls.v4 import draw_panel
-        self.layout.use_property_split=True;self.layout.use_property_decorate=False
-        draw_panel(self.layout,context)
+        l=self.layout;s=context.scene
+        l.use_property_split=True;l.use_property_decorate=False
+        if not s.rbc_edit_shape:
+            object_input(l,s,'rbc_armature','Rig','RIG')
+            root=input_row(l,'Face Root Joint',enabled=bool(s.rbc_armature))
+            if s.rbc_armature:
+                root.prop_search(s,'rbx_face_root_override',s.rbc_armature.data,'bones',text='')
+            else:root.prop(s,'rbx_face_root_override',text='')
+            root.operator('rbx_suite.find_face_root',text='',icon='VIEWZOOM')
+            l.separator()
+        draw_panel(l,context)
         from . import prepared_avatar
         row=self.layout.row();row.enabled=bool(context.scene.rbx_avatar_source and context.scene.rbc_armature and not prepared_avatar.collection_for(context.scene.rbx_avatar_source))
         row.operator('rbx_suite.set_rest_pose',text='Set Rest Pose...',icon='ARMATURE_DATA')
@@ -394,6 +397,18 @@ def draw_marker_menu_facs(self, context):
     row.prop(action, 'rbx_show_facs_markers')
 
 
+def draw_action_menu_sort(self, context):
+    from . import pose_preview
+    from .controls.facs import pose_list
+    # Only on the rig's FACS Action, and only while its poses are not sorted yet.
+    if _marker_menu_action(context) is None or not pose_list.needs_sort(context):
+        return
+    self.layout.separator()
+    row = self.layout.row()
+    row.enabled = not pose_preview.running()
+    row.operator('roblox_facs.sort_poses', icon='SORTSIZE')
+
+
 def register_marker_menu():
     bpy.types.Action.rbx_show_facs_markers = bpy.props.BoolProperty(
         name='Show Roblox FACS Markers',
@@ -403,12 +418,19 @@ def register_marker_menu():
     if menu is not None:
         menu.remove(draw_marker_menu_facs)
         menu.append(draw_marker_menu_facs)
+    action_menu = getattr(bpy.types, 'DOPESHEET_MT_action', None)
+    if action_menu is not None:
+        action_menu.remove(draw_action_menu_sort)
+        action_menu.append(draw_action_menu_sort)
 
 
 def unregister_marker_menu():
     menu = getattr(bpy.types, 'DOPESHEET_MT_marker', None)
     if menu is not None:
         menu.remove(draw_marker_menu_facs)
+    action_menu = getattr(bpy.types, 'DOPESHEET_MT_action', None)
+    if action_menu is not None:
+        action_menu.remove(draw_action_menu_sort)
     if hasattr(bpy.types.Action, 'rbx_show_facs_markers'):
         del bpy.types.Action.rbx_show_facs_markers
 

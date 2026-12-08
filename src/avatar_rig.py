@@ -1,7 +1,7 @@
 """The avatar rig: the armature the add-on works with, marked with a tag.
 
 A rig is tagged only when someone chooses it (the Use as Avatar Rig button or
-the Rig field in Export Avatar), or when the add-on builds it. Nothing tags a
+the Rig field in the Rigging panel), or when the add-on builds it. Nothing tags a
 rig on its own, so adding control bones by mistake never makes one.
 The tag is a registered property: it is not in Custom Properties or the name,
 so renaming, appending and linking keep it.
@@ -9,7 +9,7 @@ so renaming, appending and linking keep it.
 import bpy
 
 TAG = 'rbx_avatar_rig'
-NEEDED = 'Select your rig and press Use as Avatar Rig first'
+LAST = '_rbx_avatar_rig'
 _scheduled = False
 
 
@@ -37,16 +37,6 @@ def draw_needed(layout, context):
     box.operator('rbx_suite.use_avatar_rig', icon='CHECKMARK')
 
 
-def draw_current(layout, context):
-    """The chosen rig with an X to stop using it."""
-    rig = avatar_rig(context)
-    if rig is None:
-        return
-    row = layout.row(align=True)
-    row.label(text=f'Avatar Rig: {rig.name}', icon='ARMATURE_DATA')
-    row.operator('rbx_suite.clear_avatar_rig', text='', icon='X', emboss=False)
-
-
 class RBXSUITE_OT_use_avatar_rig(bpy.types.Operator):
     """Use the selected armature as the avatar rig the add-on works with"""
     bl_idname = 'rbx_suite.use_avatar_rig'
@@ -66,25 +56,18 @@ class RBXSUITE_OT_use_avatar_rig(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class RBXSUITE_OT_clear_avatar_rig(bpy.types.Operator):
-    """Stop using this rig as the avatar rig and remove its tag. The rig itself is not changed"""
-    bl_idname = 'rbx_suite.clear_avatar_rig'
-    bl_label = 'Stop Using as Avatar Rig'
-    bl_options = {'REGISTER', 'UNDO'}
-
-    def execute(self, context):
-        rig = context.scene.rbc_armature
-        if rig is not None:
-            setattr(rig, TAG, False)
-        context.scene.rbc_armature = None
-        return {'FINISHED'}
-
-
 def chosen(scene):
-    """Rig field update: choosing a rig tags it."""
+    """Rig field update: the chosen rig gets the tag, a rig cleared or swapped out loses it."""
     rig = getattr(scene, 'rbc_armature', None)
+    previous = scene.get(LAST)
+    if previous is not None and previous != rig and getattr(previous, 'type', None) == 'ARMATURE':
+        setattr(previous, TAG, False)
     if rig is not None and not is_tagged(rig):
         setattr(rig, TAG, True)
+    if rig is not None:
+        scene[LAST] = rig
+    elif LAST in scene:
+        del scene[LAST]
 
 
 def fill(scene=None):
@@ -120,7 +103,7 @@ def _schedule(*_):
         bpy.app.timers.register(_run, first_interval=0.3)
 
 
-CLASSES = (RBXSUITE_OT_use_avatar_rig, RBXSUITE_OT_clear_avatar_rig)
+CLASSES = (RBXSUITE_OT_use_avatar_rig,)
 HANDLERS = (bpy.app.handlers.load_post,)
 
 

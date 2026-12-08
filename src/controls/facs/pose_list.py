@@ -421,7 +421,6 @@ class ROBLOXFACS_OT_manage_poses(bpy.types.Operator):
                 summary.separator(type='LINE', factor=0.45)
                 summary.label(text=f'Enabled Poses  {enabled_count} / {len(base_names)}')
 
-        layout.prop(context.scene.roblox_facs_settings, 'sort_poses')
         footer = layout.row(align=True)
         footer.scale_y = 1.2
         # Confirm the staged edits directly instead of invoking a second dialog.
@@ -492,9 +491,6 @@ class ROBLOXFACS_OT_manage_poses(bpy.types.Operator):
         if blocked:
             self.report({'WARNING'}, 'Added at the end because their frame was already used: '
                         + ', '.join(pose_label(name) for name in blocked))
-        # Keep every list in category order, moving keyed poses with their frames.
-        if context.scene.roblox_facs_settings.sort_poses:
-            renumber(obj, context.scene, pose_sort_key)
         sync_markers(context.scene, obj)
         refresh(context)
         return {'FINISHED'}
@@ -536,6 +532,37 @@ def jump_choices(self, context):
     _jump_items = [(str(index), row.name, f'Frame {row.frame}', index)
                    for index, row in enumerate(context.window_manager.roblox_facs_rows)]
     return _jump_items or [('NONE', 'No poses', '', 0)]
+
+
+def needs_sort(context):
+    """True when the pose list (and so its keys) is not in category order yet."""
+    from .pose_data import current_action
+    obj = active(context)
+    action = current_action(context.scene)
+    if obj is None or action is None or not action.is_editable:
+        return False
+    rows = entries(obj)
+    ordered = sorted(rows, key=lambda row: pose_sort_key(row[2]))
+    return [row[2] for row in rows] != [row[2] for row in ordered]
+
+
+class ROBLOXFACS_OT_sort_poses(bpy.types.Operator):
+    """Reorder the FACS poses by category, with each left pose next to its right pose. Each pose's keys and markers in this Action move with it, so every pose still looks the same"""
+    bl_idname = 'roblox_facs.sort_poses'
+    bl_label = 'Sort FACS Poses'
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return needs_sort(context)
+
+    def execute(self, context):
+        obj = active(context)
+        moved = renumber(obj, context.scene, pose_sort_key)
+        sync_markers(context.scene, obj)
+        refresh(context)
+        self.report({'INFO'}, f'Moved {len(moved)} poses into category order')
+        return {'FINISHED'}
 
 
 class ROBLOXFACS_OT_jump_to_pose(bpy.types.Operator):
@@ -596,7 +623,7 @@ def unregister_keymaps():
 
 
 classes = (ROBLOXFACS_PG_pose_row, ROBLOXFACS_UL_poses, ROBLOXFACS_OT_select_combination,
-           ROBLOXFACS_PT_add_combination, ROBLOXFACS_OT_manage_poses, ROBLOXFACS_OT_jump_to_pose)
+           ROBLOXFACS_PT_add_combination, ROBLOXFACS_OT_manage_poses, ROBLOXFACS_OT_sort_poses, ROBLOXFACS_OT_jump_to_pose)
 
 
 def register(poses):

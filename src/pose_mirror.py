@@ -131,7 +131,6 @@ def flip_poses(context, scene, body, animation, pairs, frames, jobs, jump=True):
     nla = animation.use_nla
     original_frame, subframe = scene.frame_current, scene.frame_subframe
     finished = False
-    moved = {}
     try:
         animation.use_nla = False
         samples = []
@@ -150,9 +149,6 @@ def flip_poses(context, scene, body, animation, pairs, frames, jobs, jump=True):
                     raise RuntimeError('The pose list changed while flipping')
                 scene.frame_end = max(scene.frame_end, target)
                 added_any = True
-        if added_any and scene.roblox_facs_settings.sort_poses:
-            # New counterparts join the list in category order, next to their other side.
-            moved = pose_data.renumber(body, scene, pose_list.pose_sort_key)
         if added_any:
             pose_list.refresh(context)
         finished = True
@@ -162,11 +158,10 @@ def flip_poses(context, scene, body, animation, pairs, frames, jobs, jump=True):
     finally:
         animation.use_nla = nla
         if finished and jump and len(plan) == 1:
-            scene.frame_set(moved.get(plan[0][2], plan[0][2]))
+            scene.frame_set(plan[0][2])
         else:
-            scene.frame_set(moved.get(original_frame, original_frame) if subframe == 0 else original_frame,
-                            subframe=subframe)
-    return [(target_name, moved.get(target, target), added) for _, target_name, target, added in plan]
+            scene.frame_set(original_frame, subframe=subframe)
+    return [(target_name, target, added) for _, target_name, target, added in plan]
 
 
 def report_failure(operator, error):

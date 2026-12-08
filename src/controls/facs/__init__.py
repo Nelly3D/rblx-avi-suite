@@ -199,16 +199,6 @@ class RobloxFACSProperties(bpy.types.PropertyGroup):
         default=False,
     )
 
-    sort_poses: bpy.props.BoolProperty(
-        name="Sort Poses and Keys",
-        description=(
-            "Keep the pose list in category order with left and right side by side. "
-            "Each pose's keys move with it in the rig's current action. "
-            "Turn off to leave the list and the action in their current order"
-        ),
-        default=True,
-    )
-
     create_markers: bpy.props.BoolProperty(
         name="FACS Pose Markers",
         description=(
