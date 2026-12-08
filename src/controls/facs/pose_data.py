@@ -71,6 +71,13 @@ def append_pose(obj, scene, name):
     from ...facs_workflow import store
     obj=store(obj,scene)
     frame = max((row[0] for row in entries(obj)), default=0) + 1
+    return place_pose(obj, scene, name, frame)
+
+
+def place_pose(obj, scene, name, frame):
+    """Put a pose on a given frame; the caller checks the frame is free."""
+    from ...facs_workflow import store
+    obj=store(obj,scene)
     if 'Frame0' not in obj:
         obj['Frame0'] = 'Neutral'
     obj[f'Frame{frame}'] = name

@@ -2,7 +2,7 @@
 import re
 
 import bpy
-from .pose_data import entries, append_pose, renumber, disabled_poses, preference_owner, sync_markers, DISABLED_KEY
+from .pose_data import entries, append_pose, place_pose, renumber, disabled_poses, preference_owner, sync_markers, DISABLED_KEY
 
 _signature = None
 _allowed = ()
@@ -59,6 +59,8 @@ def tick():
 class ROBLOXFACS_PG_pose_row(bpy.types.PropertyGroup):
     frame: bpy.props.IntProperty()
     enabled: bpy.props.BoolProperty(default=True)
+    # Frame the pose had on the object From Selected read it from (0 = none).
+    source_frame: bpy.props.IntProperty()
 
 
 class ROBLOXFACS_UL_poses(bpy.types.UIList):
@@ -142,8 +144,8 @@ def pose_sort_key(name):
     return (0, POSE_ORDER.index(name)) if name in POSE_ORDER else (1, 0)
 
 
-def object_pose_names(obj):
-    """Pose names saved as FrameN custom properties (or a rig's pose map) on an object."""
+def object_pose_frames(obj):
+    """(frame, pose) pairs saved as FrameN custom properties (or a rig's pose map) on an object."""
     import json
     from ...facs_workflow import MAP_KEY
     values = {}
@@ -162,22 +164,23 @@ def object_pose_names(obj):
             if re.fullmatch(r'Frame[1-9]\d*', key):
                 values.setdefault(key, str(name))
     base = set(POSE_ORDER)
-    return [name for _, name in sorted(values.items(), key=lambda item: int(item[0][5:]))
+    return [(int(key[5:]), name) for key, name in sorted(values.items(), key=lambda item: int(item[0][5:]))
             if name in base or ('_' in name and set(name.split('_')) <= base)]
 
 
-def selected_pose_names(context):
-    """Poses on the selected objects, not counting the object or rig the list is stored on."""
+def selected_pose_frames(context):
+    """{pose: frame} on the selected objects, not counting the object or rig the list is stored on."""
     scene = context.scene
     own = active(context)
     from ...facs_workflow import PoseStore
     skip = {own.body, scene.rbc_armature} if isinstance(own, PoseStore) else {own}
-    names = []
+    found = {}
     for obj in getattr(context, 'selected_objects', None) or ():
         if obj in skip:
             continue
-        names.extend(name for name in object_pose_names(obj) if name not in names)
-    return names
+        for frame, name in object_pose_frames(obj):
+            found.setdefault(name, frame)
+    return found
 
 
 def combination_choices(self, context):
@@ -187,19 +190,24 @@ def combination_choices(self, context):
 def bulk_selection(operator, value):
     core = {item[0] for item in _allowed[:17]}
     if value == 3:
-        found = selected_pose_names(bpy.context)
+        found = selected_pose_frames(bpy.context)
         for row in operator.rows:
             row.enabled = row.name in core or row.name in found
+            row.source_frame = found.get(row.name, 0)
         wanted = {frozenset(name.split('_')): name for name in found if '_' in name}
         for row in operator.combinations:
-            row.enabled = wanted.pop(frozenset(row.name.split('_')), None) is not None
+            name = wanted.pop(frozenset(row.name.split('_')), None)
+            row.enabled = name is not None
+            row.source_frame = found.get(name, 0)
         for name in wanted.values():
             row = operator.combinations.add()
             row.name = '_'.join(sorted(name.split('_')))
             row.frame = -1
             row.enabled = True
+            row.source_frame = found[name]
         return
     for row in [*operator.rows, *operator.combinations]:
+        row.source_frame = 0
         if value == 1:
             row.enabled = row.name in core
         elif value == 2:
@@ -348,7 +356,7 @@ class ROBLOXFACS_OT_manage_poses(bpy.types.Operator):
         pair.prop_enum(self, 'bulk', 'DESELECT')
         pair.prop_enum(self, 'bulk', 'SELECT')
         source = bulk.row()
-        source.enabled = bool(selected_pose_names(context))
+        source.enabled = bool(selected_pose_frames(context))
         source.prop_enum(self, 'bulk', 'SELECTED')
         pose_panels = layout.column(align=True)
         panel = pose_panels.box()
@@ -426,6 +434,7 @@ class ROBLOXFACS_OT_manage_poses(bpy.types.Operator):
                 copy.name = item.name
                 copy.frame = item.frame
                 copy.enabled = item.enabled
+                copy.source_frame = item.source_frame
 
     def execute(self, context):
         obj = active(context)
@@ -459,12 +468,30 @@ class ROBLOXFACS_OT_manage_poses(bpy.types.Operator):
             owner[DISABLED_KEY] = sorted(disabled)
         elif DISABLED_KEY in owner:
             del owner[DISABLED_KEY]
-        for name in additions:
-            if name not in names:
-                frame = append_pose(obj, context.scene, name)
-                context.scene.frame_end = max(context.scene.frame_end, frame)
         for name in removed:
             del obj[existing[name]]
+        # Poses picked From Selected first take the frame they had on that object,
+        # so they line up with its FACS animation; renumber then moves the keys.
+        sources = {row.name: row.source_frame for row in (*self.rows, *self.combinations) if row.source_frame > 0}
+        taken = {frame for frame, _, _ in entries(obj)}
+        blocked = []
+        for name in additions:
+            frame = sources.get(name, 0)
+            if not frame:
+                continue
+            if frame in taken:
+                blocked.append(name)
+                continue
+            place_pose(obj, context.scene, name, frame)
+            taken.add(frame)
+        for name in additions:
+            if name not in sources or name in blocked:
+                append_pose(obj, context.scene, name)
+        if additions:
+            context.scene.frame_end = max(context.scene.frame_end, *(frame for frame, _, _ in entries(obj)))
+        if blocked:
+            self.report({'WARNING'}, 'Added at the end because their frame was already used: '
+                        + ', '.join(pose_label(name) for name in blocked))
         # Keep every list in category order, moving keyed poses with their frames.
         renumber(obj, context.scene, pose_sort_key)
         sync_markers(context.scene, obj)
