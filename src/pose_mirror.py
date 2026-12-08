@@ -131,7 +131,6 @@ def flip_poses(context, scene, body, animation, pairs, frames, jobs, jump=True):
     nla = animation.use_nla
     original_frame, subframe = scene.frame_current, scene.frame_subframe
     finished = False
-    moved = {}
     try:
         animation.use_nla = False
         samples = []
@@ -151,8 +150,6 @@ def flip_poses(context, scene, body, animation, pairs, frames, jobs, jump=True):
                 scene.frame_end = max(scene.frame_end, target)
                 added_any = True
         if added_any:
-            # New counterparts join the list in category order, next to their other side.
-            moved = pose_data.renumber(body, scene, pose_list.pose_sort_key)
             pose_list.refresh(context)
         finished = True
     except Exception as error:
@@ -161,11 +158,10 @@ def flip_poses(context, scene, body, animation, pairs, frames, jobs, jump=True):
     finally:
         animation.use_nla = nla
         if finished and jump and len(plan) == 1:
-            scene.frame_set(moved.get(plan[0][2], plan[0][2]))
+            scene.frame_set(plan[0][2])
         else:
-            scene.frame_set(moved.get(original_frame, original_frame) if subframe == 0 else original_frame,
-                            subframe=subframe)
-    return [(target_name, moved.get(target, target), added) for _, target_name, target, added in plan]
+            scene.frame_set(original_frame, subframe=subframe)
+    return [(target_name, target, added) for _, target_name, target, added in plan]
 
 
 def report_failure(operator, error):
@@ -325,89 +321,6 @@ class RBXSUITE_OT_flip_all_poses(bpy.types.Operator):
         return 'Left to Right' if self.direction == 'LEFT_RIGHT' else 'Right to Left'
 
 
-class _MenuLayout:
-    """Forwards to the Pose menu layout and adds the flip group after Paste Pose Flipped."""
-
-    def __init__(self, layout):
-        self._layout = layout
-        self.inserted = False
-
-    def __getattr__(self, name):
-        return getattr(self._layout, name)
-
-    def __setattr__(self, name, value):
-        if name in ('_layout', 'inserted'):
-            object.__setattr__(self, name, value)
-        else:
-            setattr(self._layout, name, value)
-
-    def operator(self, idname, *args, **kwargs):
-        props = self._layout.operator(idname, *args, **kwargs)
-        if idname == 'pose.paste' and kwargs.get('icon') == 'PASTEFLIPDOWN' and not self.inserted:
-            draw_flip_items(self._layout)
-            self.inserted = True
-        return props
-
-
-class _MenuSelf:
-    def __init__(self, menu, layout):
-        object.__setattr__(self, '_menu', menu)
-        object.__setattr__(self, 'layout', layout)
-
-    def __getattr__(self, name):
-        return getattr(self._menu, name)
-
-
-def draw_flip_items(layout):
-    layout.separator()
-    layout.operator('rbx_suite.flip_current_pose', icon='ARROW_LEFTRIGHT')
-    layout.operator('rbx_suite.go_to_counterpart', icon='FRAME_NEXT')
-    layout.operator('rbx_suite.flip_all_poses', text=FLIP_ALL_LABEL, icon='POSE_HLT')
-    scene = bpy.context.scene
-    if scene is not None and hasattr(scene, 'rbx_auto_flip_poses'):
-        layout.prop(scene, 'rbx_auto_flip_poses', text=AUTO_FLIP_LABEL)
-
-
-def wrap_pose_menu_draw(original):
-    def draw(menu, context):
-        proxy = _MenuLayout(menu.layout)
-        original(_MenuSelf(menu, proxy), context)
-        if not proxy.inserted:
-            # Fallback if Blender's Pose menu changes: keep the items reachable.
-            draw_flip_items(menu.layout)
-    draw._rbx_original = original
-    return draw
-
-
-def install_pose_menu():
-    menu = getattr(bpy.types, 'VIEW3D_MT_pose', None)
-    if menu is None:
-        return
-    funcs = menu._dyn_ui_initialize()
-    for index, func in enumerate(funcs):
-        if getattr(func, '__qualname__', '') == 'VIEW3D_MT_pose.draw':
-            funcs[index] = wrap_pose_menu_draw(func)
-            return
-    menu.append(draw_flip_fallback)
-
-
-def draw_flip_fallback(menu, context):
-    menu.layout.separator()
-    draw_flip_items(menu.layout)
-
-
-def uninstall_pose_menu():
-    menu = getattr(bpy.types, 'VIEW3D_MT_pose', None)
-    if menu is None:
-        return
-    funcs = getattr(menu.draw, '_draw_funcs', None) or []
-    for index, func in enumerate(funcs):
-        original = getattr(func, '_rbx_original', None)
-        if original is not None:
-            funcs[index] = original
-    menu.remove(draw_flip_fallback)
-
-
 CLASSES = (RBXSUITE_OT_flip_current_pose, RBXSUITE_OT_go_to_counterpart, RBXSUITE_OT_flip_all_poses)
 
 
@@ -520,11 +433,9 @@ def register():
                     'into its existing pose on the other side')
     for handlers, func in AUTO_HANDLERS:
         handlers.append(func)
-    install_pose_menu()
 
 
 def unregister():
-    uninstall_pose_menu()
     for handlers, func in AUTO_HANDLERS:
         if func in handlers:
             handlers.remove(func)

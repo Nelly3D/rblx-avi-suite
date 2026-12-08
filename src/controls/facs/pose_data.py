@@ -71,6 +71,13 @@ def append_pose(obj, scene, name):
     from ...facs_workflow import store
     obj=store(obj,scene)
     frame = max((row[0] for row in entries(obj)), default=0) + 1
+    return place_pose(obj, scene, name, frame)
+
+
+def place_pose(obj, scene, name, frame):
+    """Put a pose on a given frame; the caller checks the frame is free."""
+    from ...facs_workflow import store
+    obj=store(obj,scene)
     if 'Frame0' not in obj:
         obj['Frame0'] = 'Neutral'
     obj[f'Frame{frame}'] = name
@@ -147,13 +154,6 @@ def migrate(scene):
     sync_markers(scene,obj,enabled=settings.create_markers)
 
 
-def _pose_actions(obj, scene):
-    actions = [current_action(scene)]
-    body = getattr(obj, 'body', obj)
-    keys = getattr(getattr(body, 'data', None), 'shape_keys', None)
-    if keys and keys.animation_data:
-        actions.append(keys.animation_data.action)
-    return [action for action in dict.fromkeys(actions) if action]
 
 
 def renumber(obj, scene, order_key):
@@ -172,11 +172,11 @@ def renumber(obj, scene, order_key):
     moved = {row[0]: frame for row, frame in zip(ordered, frames) if row[0] != frame}
     if not moved:
         return {}
-    actions = _pose_actions(obj, scene)
-    if any(not action.is_editable for action in actions):
+    action = current_action(scene)
+    if action and not action.is_editable:
         return {}
     names = {frame: name for frame, _, name in rows}
-    for action in actions:
+    for action in ([action] if action else []):
         for curve in _curves(action):
             changed = False
             for key in curve.keyframe_points:

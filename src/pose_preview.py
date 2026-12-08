@@ -347,7 +347,7 @@ def start(context):
     from .facs_keys import authored_pose
     stop()
     scene=context.scene;rig=scene.rbc_armature
-    if not rig:raise RuntimeError('Choose the character rig in Export Avatar')
+    if not rig:raise RuntimeError('Select your rig and press Use as Avatar Rig first')
     if rig.mode=='EDIT':raise RuntimeError('Finish editing reference bones before previewing a face pose')
     if scene.frame_current==0 and scene.frame_subframe==0:raise RuntimeError('Choose a face-pose frame after frame 0')
     if context.screen and context.screen.is_animation_playing:raise RuntimeError('Stop timeline playback before previewing a face pose')

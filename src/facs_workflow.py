@@ -31,7 +31,7 @@ class PoseStore:
         values=self.values();del values[key];self.save(values)
     def save(self,values):
         rig=self.scene.rbc_armature
-        if not rig:raise RuntimeError('Choose the character rig in Export Avatar first')
+        if not rig:raise RuntimeError('Select your rig and press Use as Avatar Rig first')
         rig[MAP_KEY]=json.dumps(values,ensure_ascii=False);self._values=dict(values)
     def __getattr__(self,name):return getattr(self.body,name)
 
@@ -60,7 +60,7 @@ def reference_tree(rig):
 def root_joint(scene,hint='',ignore_override=False):
     """Resolve only immediate reference children of the prescribed head joint."""
     rig=getattr(scene,'rbc_armature',None)
-    if not rig or rig.type!='ARMATURE':raise RuntimeError('Choose the character rig in Export Avatar')
+    if not rig or rig.type!='ARMATURE':raise RuntimeError('Select your rig and press Use as Avatar Rig first')
     bones,parents,ancestry=reference_tree(rig)
     # An advanced head has both bones. Never fall back to Head while HeadBase
     # exists, even if HeadBase has no usable child.

@@ -116,7 +116,7 @@ def draw_generated(layout,context):
         from .. import custom_shapes
         custom_shapes.draw(layout,context);return
     obj=selected_rig(context)
-    if not obj:layout.label(text='Choose the character rig in Export Avatar.');return
+    if not obj:__import__(__package__.split('.controls')[0]+'.avatar_rig',fromlist=['x']).draw_needed(layout,context);return
     s=obj.rbc_settings
     from .maintenance import view_flags
     controllers,reference=view_flags(obj)

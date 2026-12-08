@@ -12,11 +12,14 @@ def body_updated(self,context):
     if body:
         rigs=[m.object for m in body.modifiers if m.type=='ARMATURE' and m.object]
         if not rigs and body.parent and body.parent.type=='ARMATURE':rigs=[body.parent]
-        if len(set(rigs))==1 and hasattr(self,'rbc_armature'):
+        from .avatar_rig import is_tagged
+        if len(set(rigs))==1 and hasattr(self,'rbc_armature') and is_tagged(rigs[0]):
             self.rbc_armature=rigs[0]
             if hasattr(self,'roblox_facs_settings'):self.roblox_facs_settings.root_armature=rigs[0]
 
 def rig_updated(self,context):
+    from . import avatar_rig
+    avatar_rig.chosen(self)
     rig=getattr(self,'rbc_armature',None)
     if rig and rig.mode!='EDIT':
         from .controls.maintenance import live_controls,view_flags,apply_visibility
@@ -259,14 +262,8 @@ class RBXSUITE_PT_main(bpy.types.Panel):
         l=self.layout;s=context.scene
         l.use_property_split=True;l.use_property_decorate=False
         if not hasattr(s,'rbx_avatar_source'):return
-        object_input(l,s,'rbc_armature','Rig','RIG')
-        root=input_row(l,'Face Root Joint',enabled=bool(s.rbc_armature))
-        if s.rbc_armature:
-            root.prop_search(s,'rbx_face_root_override',s.rbc_armature.data,'bones',text='')
-        else:root.prop(s,'rbx_face_root_override',text='')
-        root.operator('rbx_suite.find_face_root',text='',icon='VIEWZOOM')
+        if not s.rbc_armature:l.label(text='Choose the Rig in the Rigging panel',icon='INFO')
         if not s.rbx_avatar_source:l.label(text='Choose the Body in the Body panel',icon='INFO')
-        l.separator()
         from . import prepared_avatar
         prepared=prepared_avatar.collection_for(s.rbx_avatar_source)
         options=l.column();options.use_property_split=False
@@ -288,8 +285,19 @@ class RBXSUITE_PT_rig(bpy.types.Panel):
     bl_options={'DEFAULT_CLOSED'}
     def draw(self,context):
         from .controls.v4 import draw_panel
-        self.layout.use_property_split=True;self.layout.use_property_decorate=False
-        draw_panel(self.layout,context)
+        l=self.layout;s=context.scene
+        l.use_property_split=True;l.use_property_decorate=False
+        from .avatar_rig import avatar_rig
+        # Once a rig is tagged it is found on its own, and so is its face root.
+        if not s.rbc_edit_shape and avatar_rig(context) is None:
+            object_input(l,s,'rbc_armature','Rig','RIG')
+            root=input_row(l,'Face Root Joint',enabled=bool(s.rbc_armature))
+            if s.rbc_armature:
+                root.prop_search(s,'rbx_face_root_override',s.rbc_armature.data,'bones',text='')
+            else:root.prop(s,'rbx_face_root_override',text='')
+            root.operator('rbx_suite.find_face_root',text='',icon='VIEWZOOM')
+            l.separator()
+        draw_panel(l,context)
         from . import prepared_avatar
         row=self.layout.row();row.enabled=bool(context.scene.rbx_avatar_source and context.scene.rbc_armature and not prepared_avatar.collection_for(context.scene.rbx_avatar_source))
         row.operator('rbx_suite.set_rest_pose',text='Set Rest Pose...',icon='ARMATURE_DATA')
@@ -301,6 +309,8 @@ class RBXSUITE_PT_face(bpy.types.Panel):
         from .controls import facs
         from . import pose_preview
         l=self.layout;l.use_property_split=True;l.use_property_decorate=False
+        from . import avatar_rig
+        if avatar_rig.avatar_rig(context) is None:return avatar_rig.draw_needed(l,context)
         reference=l.column()
         reference.enabled=not pose_preview.running()
         facs.preview.draw_reference(reference,context)
@@ -321,19 +331,13 @@ class RBXSUITE_PT_face(bpy.types.Panel):
         from . import pose_mix
         pose_mix.draw(l,context)
 
-def _marker_menu_action(context):
-    """The rig Action the FACS marker toggle applies to, or None to hide it."""
+def facs_marker_action(context):
+    """The avatar rig's current Action when it has FACS poses, else None."""
     from .controls.facs import pose_data, pose_list
-
-    space = context.space_data
-    if not space or getattr(space, 'mode', None) != 'ACTION':
+    from .avatar_rig import avatar_rig
+    if avatar_rig(context) is None:
         return None
-    scene = context.scene
-    settings = getattr(scene, 'roblox_facs_settings', None)
-    rig = getattr(scene, 'rbc_armature', None) or (settings.root_armature if settings else None)
-    if not rig or context.object != rig:
-        return None
-    action = pose_data.current_action(scene)
+    action = pose_data.current_action(context.scene)
     if not action or not pose_data.entries(pose_list.active(context)):
         return None
     return action
@@ -375,35 +379,14 @@ def _facs_markers_set(action, value):
         set_facs_markers(bpy.context, bool(value))
 
 
-def draw_marker_menu_facs(self, context):
-    from . import pose_preview
-    from .controls.facs import pose_data, pose_list
-
-    action = _marker_menu_action(context)
-    if action is None:
-        return
-    selected = _facs_markers_get(action)
-    row = self.layout.row()
-    row.enabled = action.is_editable and not pose_preview.running() and (
-        selected or bool(pose_data.enabled_entries(pose_list.active(context))))
-    row.prop(action, 'rbx_show_facs_markers')
-
-
 def register_marker_menu():
     bpy.types.Action.rbx_show_facs_markers = bpy.props.BoolProperty(
         name='Show Roblox FACS Markers',
         description="Show FACS pose labels as pose markers on the rig's current Action",
         get=_facs_markers_get, set=_facs_markers_set, options={'SKIP_SAVE'})
-    menu = getattr(bpy.types, 'DOPESHEET_MT_marker', None)
-    if menu is not None:
-        menu.remove(draw_marker_menu_facs)
-        menu.append(draw_marker_menu_facs)
 
 
 def unregister_marker_menu():
-    menu = getattr(bpy.types, 'DOPESHEET_MT_marker', None)
-    if menu is not None:
-        menu.remove(draw_marker_menu_facs)
     if hasattr(bpy.types.Action, 'rbx_show_facs_markers'):
         del bpy.types.Action.rbx_show_facs_markers
 
