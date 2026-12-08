@@ -326,7 +326,6 @@ class RBXSUITE_PT_face(bpy.types.Panel):
             from .controls.facs.pose_data import enabled_entries
             generate.enabled=bool(enabled_entries(facs.pose_list.active(context)))
             generate.operator('rbc.generate_facs',icon='ACTION')
-            poses.operator('rbc.select_excess_weights',icon='VERTEXSEL')
         pose_preview.draw(l,context)
         from . import pose_mix
         pose_mix.draw(l,context)
