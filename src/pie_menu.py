@@ -2,9 +2,9 @@
 import bpy
 
 KEY = ('R', {'shift': True, 'alt': True})
-# Shift+Alt+R is free in these editors in Blender's default keymap.
-KEYMAPS = (('Pose', 'EMPTY', 'WINDOW'), ('Object Mode', 'EMPTY', 'WINDOW'),
-           ('Dopesheet', 'DOPESHEET_EDITOR', 'WINDOW'), ('Graph Editor', 'GRAPH_EDITOR', 'WINDOW'))
+# The Window keymap answers wherever the mouse is (viewport, sidebar, Outliner,
+# timeline...). Shift+Alt+R is free there and in every editor's default keymap.
+KEYMAPS = (('Window', 'EMPTY', 'WINDOW'),)
 _keymap_items = []
 
 
