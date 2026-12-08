@@ -421,7 +421,7 @@ class ROBLOXFACS_OT_manage_poses(bpy.types.Operator):
                 summary.separator(type='LINE', factor=0.45)
                 summary.label(text=f'Enabled Poses  {enabled_count} / {len(base_names)}')
 
-        layout.separator(factor=0.5)
+        layout.prop(context.scene.roblox_facs_settings, 'sort_poses')
         footer = layout.row(align=True)
         footer.scale_y = 1.2
         # Confirm the staged edits directly instead of invoking a second dialog.
@@ -493,7 +493,8 @@ class ROBLOXFACS_OT_manage_poses(bpy.types.Operator):
             self.report({'WARNING'}, 'Added at the end because their frame was already used: '
                         + ', '.join(pose_label(name) for name in blocked))
         # Keep every list in category order, moving keyed poses with their frames.
-        renumber(obj, context.scene, pose_sort_key)
+        if context.scene.roblox_facs_settings.sort_poses:
+            renumber(obj, context.scene, pose_sort_key)
         sync_markers(context.scene, obj)
         refresh(context)
         return {'FINISHED'}

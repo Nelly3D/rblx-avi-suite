@@ -150,9 +150,10 @@ def flip_poses(context, scene, body, animation, pairs, frames, jobs, jump=True):
                     raise RuntimeError('The pose list changed while flipping')
                 scene.frame_end = max(scene.frame_end, target)
                 added_any = True
-        if added_any:
+        if added_any and scene.roblox_facs_settings.sort_poses:
             # New counterparts join the list in category order, next to their other side.
             moved = pose_data.renumber(body, scene, pose_list.pose_sort_key)
+        if added_any:
             pose_list.refresh(context)
         finished = True
     except Exception as error:
