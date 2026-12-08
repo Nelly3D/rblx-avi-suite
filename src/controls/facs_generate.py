@@ -228,13 +228,6 @@ def generate_problem(context):
     return ''
 
 
-def selected_poses(context):
-    """(frame, pose) for every enabled pose in the list."""
-    from .facs.pose_data import enabled_entries
-    from .facs.pose_list import active
-    return [(frame,name) for frame,key,name in enabled_entries(active(context))]
-
-
 def clear_frames(rig,frames):
     """Delete the facial-control keys on these frames; other bones keep theirs."""
     for curve in face_curves(rig):
@@ -335,69 +328,28 @@ def generate_poses(rig,mesh,context,poses,replace=()):
         rig['rbc_busy']=False;context.scene.tool_settings.use_keyframe_insert_auto=auto
 
 
-def _counts(context):
-    """(empty, keyed) pose lists among the enabled poses, plus Neutral when it is empty."""
-    rig,_=selected_pair(context)
+def split_poses(rig,poses):
+    """(empty, keyed) among (frame, pose) pairs; Neutral joins empty when frame 0 has no keys."""
     keyed=keyed_frames(rig)
-    poses=[(0,'Neutral')]+selected_poses(context)
     empty=[pose for pose in poses if pose[0] not in keyed]
-    filled=[pose for pose in poses if pose[0] in keyed and pose[0]]
-    return empty,filled
+    if 0 not in keyed:empty.insert(0,(0,'Neutral'))
+    return empty,[pose for pose in poses if pose[0] in keyed]
 
 
-class RBC_OT_facs_generate(bpy.types.Operator):
-    bl_idname='rbc.generate_facs';bl_label='Generate Poses'
-    bl_description='Key the chosen FACS poses that have no keys yet, or replace the keyed ones'
-    bl_options={'REGISTER','UNDO','INTERNAL'}
-
-    generate:bpy.props.BoolProperty(name='Generate Empty Poses',description='Create keys on the chosen pose frames that have none',default=True,options={'SKIP_SAVE'})
-    replace:bpy.props.BoolProperty(name='Clear Keyed Poses',description="Delete the face keys on the chosen poses that are already keyed and generate new ones. Neutral and body keys aren't touched",default=False,options={'SKIP_SAVE'})
-
-    def invoke(self,context,event):
-        self.problem=generate_problem(context)
-        self.empty,self.filled=([],[]) if self.problem else _counts(context)
-        self.generate=bool(self.empty)
-        return context.window_manager.invoke_props_dialog(self,width=300,title='Generate Poses',confirm_text='OK')
-
-    def draw(self,context):
-        layout=self.layout
-        problem=getattr(self,'problem',None)
-        if problem is None:
-            problem=generate_problem(context)
-            self.empty,self.filled=([],[]) if problem else _counts(context)
-        if problem:
-            layout.label(text=problem,icon='INFO')
-            return
-        empty=len(self.empty);filled=len(self.filled)
-        column=layout.column(align=True)
-        row=column.row();row.enabled=bool(empty)
-        row.prop(self,'generate',text=f'Generate {empty} Empty Pose'+('s' if empty!=1 else '') if empty else 'No Empty Poses to Generate')
-        row=column.row();row.enabled=bool(filled)
-        row.prop(self,'replace',text=f'Clear {filled} Keyed Pose'+('s' if filled!=1 else '')+' and Generate')
-        rig,_=selected_pair(context)
-        header,body=layout.panel('rbx_generate_settings',default_closed=True)
-        header.label(text='Pose Settings')
-        if body:
-            body.use_property_split=True;body.use_property_decorate=False
-            body.prop(rig.rbc_settings,'facs_strength',text='Strength')
-            body.prop(rig.rbc_settings,'facs_jaw_angle',text='Jaw Angle')
-            body.prop(rig.rbc_settings,'facs_eye_angle',text='Eye Angle')
-
-    def execute(self,context):
-        if generate_problem(context):return {'CANCELLED'}
-        empty,filled=_counts(context)
-        poses=(empty if self.generate else [])+(filled if self.replace else [])
-        if not poses:return {'CANCELLED'}
-        rig,mesh=selected_pair(context)
-        if rig.mode=='EDIT':self.report({'ERROR'},'Leave Edit Mode to generate poses');return {'CANCELLED'}
-        replace={frame for frame,_ in filled} if self.replace else set()
-        try:done,skipped=generate_poses(rig,mesh,context,sorted(poses),replace)
-        except Exception as exc:self.report({'ERROR'},str(exc));return {'CANCELLED'}
-        count=len([name for name in done if name!='Neutral'])
-        if skipped:
-            self.report({'WARNING'},f'Generated {count} poses. Not generated: '+'; '.join(f'{name} ({reason})' for name,reason in skipped[:4])+(' ...' if len(skipped)>4 else ''))
-        else:self.report({'INFO'},f'Generated {count} poses')
-        return {'FINISHED'}
+def generate_chosen(context,poses,mode):
+    """Generate for the Manage Poses choice: 'EMPTY' or 'ALL'. Returns (level, message) or None."""
+    if mode not in ('EMPTY','ALL') or generate_problem(context):return None
+    rig,mesh=selected_pair(context)
+    if rig.mode=='EDIT':return 'ERROR','Leave Edit Mode to generate poses'
+    empty,keyed=split_poses(rig,poses)
+    chosen=empty+(keyed if mode=='ALL' else [])
+    if not chosen:return None
+    replace={frame for frame,_ in keyed} if mode=='ALL' else set()
+    done,skipped=generate_poses(rig,mesh,context,sorted(chosen),replace)
+    count=len([name for name in done if name!='Neutral'])
+    if skipped:
+        return 'WARNING',f'Generated {count} poses. Not generated: '+'; '.join(f'{name} ({reason})' for name,reason in skipped[:4])+(' ...' if len(skipped)>4 else '')
+    return 'INFO',f'Generated {count} poses'
 
 
 def weighted_vertices(mesh,rig):
@@ -455,7 +407,7 @@ class RBC_OT_select_excess_weights(bpy.types.Operator):
         return {'FINISHED'}
 
 
-CLASSES=(RBC_OT_facs_generate,RBC_OT_select_excess_weights)
+CLASSES=(RBC_OT_select_excess_weights,)
 def register():
     from . import RBC_Settings
     RBC_Settings.facs_strength=FloatProperty(name='Pose Strength',description='Scale all generated facial movements and rotations; affects newly generated pose keys',default=1,min=.1,max=2)
