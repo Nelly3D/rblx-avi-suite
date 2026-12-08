@@ -12,11 +12,14 @@ def body_updated(self,context):
     if body:
         rigs=[m.object for m in body.modifiers if m.type=='ARMATURE' and m.object]
         if not rigs and body.parent and body.parent.type=='ARMATURE':rigs=[body.parent]
-        if len(set(rigs))==1 and hasattr(self,'rbc_armature'):
+        from .avatar_rig import is_tagged
+        if len(set(rigs))==1 and hasattr(self,'rbc_armature') and is_tagged(rigs[0]):
             self.rbc_armature=rigs[0]
             if hasattr(self,'roblox_facs_settings'):self.roblox_facs_settings.root_armature=rigs[0]
 
 def rig_updated(self,context):
+    from . import avatar_rig
+    avatar_rig.chosen(self)
     rig=getattr(self,'rbc_armature',None)
     if rig and rig.mode!='EDIT':
         from .controls.maintenance import live_controls,view_flags,apply_visibility
@@ -301,6 +304,8 @@ class RBXSUITE_PT_face(bpy.types.Panel):
         from .controls import facs
         from . import pose_preview
         l=self.layout;l.use_property_split=True;l.use_property_decorate=False
+        from . import avatar_rig
+        if avatar_rig.avatar_rig(context) is None:return avatar_rig.draw_needed(l,context)
         reference=l.column()
         reference.enabled=not pose_preview.running()
         facs.preview.draw_reference(reference,context)

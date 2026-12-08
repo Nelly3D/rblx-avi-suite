@@ -34,9 +34,8 @@ def mch(name):
     return PREFIX + 'M_' + name
 
 def selected_rig(context):
-    o = context.view_layer.objects.active
-    chosen=getattr(context.scene,'rbc_armature',None)
-    return chosen or (o if o and o.type=='ARMATURE' and o.select_get() else None)
+    # Only the chosen avatar rig; selecting an armature alone never makes it one.
+    return getattr(context.scene,'rbc_armature',None)
 
 def snapshot(obj):
     return {b.name: {'parent': b.parent.name if b.parent else None,
