@@ -493,7 +493,23 @@ class ROBLOXFACS_OT_manage_poses(bpy.types.Operator):
                         + ', '.join(pose_label(name) for name in blocked))
         sync_markers(context.scene, obj)
         refresh(context)
+        ask_generate(context)
         return {'FINISHED'}
+
+
+def ask_generate(context):
+    """Ask whether to generate the chosen poses once the pose pop-up has closed."""
+    window, area = context.window, context.area
+    if window is None:
+        return
+
+    def show():
+        try:
+            with context.temp_override(window=window, area=area):
+                bpy.ops.rbc.generate_facs('INVOKE_DEFAULT')
+        except (ReferenceError, RuntimeError, TypeError):
+            pass
+    bpy.app.timers.register(show, first_interval=0.05)
 
 
 def draw_pose_actions(layout, obj, has_poses):
