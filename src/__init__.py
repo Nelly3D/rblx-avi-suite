@@ -267,7 +267,7 @@ def _unregister_export():
     _cleanup_registration()
 
 
-from . import controls,suite_ui
+from . import controls,suite_ui,avatar_detect
 
 def register():
     suite_ui.check_conflicts()
@@ -275,12 +275,13 @@ def register():
         suite_ui.register()
         _register_export()
         controls.register()
+        avatar_detect.register()
     except Exception:
         unregister()
         raise
 
 def unregister():
-    for fn in (controls.unregister,_unregister_export,suite_ui.unregister):
+    for fn in (avatar_detect.unregister,controls.unregister,_unregister_export,suite_ui.unregister):
         try:fn()
         except (RuntimeError,AttributeError):pass
     suite_ui.cleanup_owned_registration()
