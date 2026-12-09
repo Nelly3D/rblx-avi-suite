@@ -56,8 +56,6 @@ def tick():
 class ROBLOXFACS_PG_pose_row(bpy.types.PropertyGroup):
     frame: bpy.props.IntProperty()
     enabled: bpy.props.BoolProperty(default=True)
-    # Frame the pose had on the object Import read it from (0 = none).
-    source_frame: bpy.props.IntProperty()
 
 
 class ROBLOXFACS_UL_poses(bpy.types.UIList):
@@ -210,15 +208,15 @@ def rig_choices(self, context):
     return _rig_items or [('NONE', 'No rigs', '', 'NONE', 0)]
 
 
-def reorder_rig(operator, context):
+def reorder_rig(operator, context, source):
     """The rig whose current Action Import reorders, or None."""
-    mode = operator.import_reorder
+    mode = operator.reorder
     if mode == 'AVATAR':
         return context.scene.rbc_armature
     if mode == 'SOURCE':
-        return connected_rig(bpy.data.objects.get(operator.import_source))
+        return connected_rig(source)
     if mode == 'PICK':
-        obj = bpy.data.objects.get(operator.import_rig)
+        obj = bpy.data.objects.get(operator.rig)
         return obj if obj and obj.type == 'ARMATURE' else None
     return None
 
@@ -229,31 +227,7 @@ def combination_choices(self, context):
 
 def bulk_selection(operator, value):
     core = {item[0] for item in _allowed[:17]}
-    if value == 3:
-        source, found = import_source(bpy.context)
-        if source is None:
-            return
-        operator.import_source = source.name
-        if connected_rig(source) is None and operator.import_reorder == 'SOURCE':
-            operator.import_reorder = 'AVATAR'
-        for row in operator.rows:
-            row.enabled = row.name in core or row.name in found
-            row.source_frame = found.get(row.name, 0)
-        wanted = {frozenset(name.split('_')): name for name in found if '_' in name}
-        for row in operator.combinations:
-            name = wanted.pop(frozenset(row.name.split('_')), None)
-            row.enabled = name is not None
-            row.source_frame = found.get(name, 0)
-        for name in wanted.values():
-            row = operator.combinations.add()
-            row.name = '_'.join(sorted(name.split('_')))
-            row.frame = -1
-            row.enabled = True
-            row.source_frame = found[name]
-        return
-    operator.import_source = ''
     for row in [*operator.rows, *operator.combinations]:
-        row.source_frame = 0
         if value == 1:
             row.enabled = row.name in core
         elif value == 2:
@@ -380,24 +354,8 @@ class ROBLOXFACS_OT_manage_poses(bpy.types.Operator):
     bulk: bpy.props.EnumProperty(items=[
         ('IDLE', 'Idle', '', 0),
         ('DESELECT', 'Deselect All', 'Uncheck every optional pose', 1),
-        ('SELECT', 'Select All', 'Check every optional pose', 2),
-        ('IMPORT', 'Import', 'Tick the poses saved as custom properties on the selected object, including its '
-         'combinations, and untick the others. The required poses stay ticked', 3)],
+        ('SELECT', 'Select All', 'Check every optional pose', 2)],
         get=lambda self: 0, set=bulk_selection, options={'SKIP_SAVE'})
-    import_source: bpy.props.StringProperty(options={'SKIP_SAVE'})
-    import_reorder: bpy.props.EnumProperty(
-        name='Reorder Action',
-        items=[('AVATAR', 'Avatar Rig', "Reorder the avatar rig's current Action to match the pose list", 'ARMATURE_DATA', 0),
-               ('SOURCE', "Object's Rig", "Reorder the current Action of the rig the imported object uses", 'OBJECT_DATA', 1),
-               ('PICK', 'Choose Rig', "Reorder the current Action of a rig you choose", 'EYEDROPPER', 2),
-               ('NONE', "Don't Reorder", 'Keep each imported pose on the frame it has on that object. '
-                'No Action is changed', 'CANCEL', 3)],
-        default='AVATAR', options={'SKIP_SAVE'})
-    import_rig: bpy.props.EnumProperty(name='Rig', items=rig_choices, options={'SKIP_SAVE'})
-    import_copy: bpy.props.BoolProperty(
-        name='Reorder a Copy',
-        description='Reorder a copy of the Action and use the copy on the rig. The original Action is kept as it is',
-        default=True, options={'SKIP_SAVE'})
     generate_mode: bpy.props.EnumProperty(
         name='Generate',
         items=[('EMPTY', 'Generate Missing Poses', 'Create keys for the ticked poses that have none yet. '
@@ -440,15 +398,9 @@ class ROBLOXFACS_OT_manage_poses(bpy.types.Operator):
 
     def draw(self, context):
         layout = self.layout
-        bulk = layout.split(factor=0.64)
-        pair = bulk.row(align=True)
+        pair = layout.row(align=True)
         pair.prop_enum(self, 'bulk', 'DESELECT')
         pair.prop_enum(self, 'bulk', 'SELECT')
-        source = bulk.row()
-        source.enabled = import_source(context)[0] is not None
-        source.prop_enum(self, 'bulk', 'IMPORT', icon='IMPORT')
-        if self.import_source:
-            self.draw_import(context, layout)
         pose_panels = layout.column(align=True)
         panel = pose_panels.box()
         from .descriptions import icon_value
@@ -525,34 +477,7 @@ class ROBLOXFACS_OT_manage_poses(bpy.types.Operator):
                 copy.name = item.name
                 copy.frame = item.frame
                 copy.enabled = item.enabled
-                copy.source_frame = item.source_frame
         confirm.generate_mode = self.generate_mode
-        confirm.import_source = self.import_source
-        confirm.import_reorder = self.import_reorder
-        if self.import_reorder == 'PICK' and self.import_rig != 'NONE':
-            confirm.import_rig = self.import_rig
-        confirm.import_copy = self.import_copy
-
-    def draw_import(self, context, layout):
-        box = layout.box().column(align=True)
-        count = sum(row.source_frame > 0 for row in (*self.rows, *self.combinations))
-        box.label(text=f'Imported {count} poses from {self.import_source}', icon='IMPORT')
-        line = box.split(factor=0.66)
-        choice = line.row(align=True)
-        choice.prop(self, 'import_reorder', text='Reorder')
-        if self.import_reorder == 'PICK':
-            choice.prop(self, 'import_rig', text='')
-        if self.import_reorder == 'NONE':
-            return
-        rig = reorder_rig(self, context)
-        action = rig.animation_data.action if rig and rig.animation_data else None
-        copy = line.row()
-        copy.enabled = action is not None
-        copy.prop(self, 'import_copy')
-        note = box.row()
-        note.enabled = False
-        note.label(text='Action: ' + (action.name if action else
-                                     ('no rig found' if rig is None else 'none on ' + rig.name)))
 
     def draw_generate(self, context, layout):
         from ..facs_generate import generate_problem
@@ -591,47 +516,6 @@ class ROBLOXFACS_OT_manage_poses(bpy.types.Operator):
         names += [row.name for row in self.combinations if row.enabled]
         return len(names), sum(frames.get(name) not in keyed for name in names)
 
-    def reorder_action(self, context, obj):
-        """Move each imported pose's keys from its frame on the imported object to its frame in the list."""
-        rig = reorder_rig(self, context)
-        animation = rig.animation_data if rig else None
-        action = animation.action if animation else None
-        if action is None:
-            self.report({'WARNING'}, 'Poses imported. No Action was reordered: '
-                        + ('no rig found' if rig is None else rig.name + ' has no Action'))
-            return
-        frames = {name: frame for frame, _, name in entries(obj)}
-        sources = {row.name: row.source_frame for row in (*self.rows, *self.combinations)
-                   if row.source_frame > 0 and row.name in frames}
-        moved = {source: frames[name] for name, source in sources.items() if source != frames[name]}
-        if not moved:
-            self.report({'INFO'}, f'Poses imported. {action.name} already matches the pose list')
-            return
-        if self.import_copy:
-            slot = animation.action_slot
-            copy = action.copy()
-            copy.name = action.name + ' Reordered'
-            action.use_fake_user = True
-            animation.action = copy
-            if slot is not None and animation.action_slot is None:
-                match = next((s for s in copy.slots if s.identifier == slot.identifier), None)
-                if match:
-                    animation.action_slot = match
-            target = copy
-        elif not action.is_editable:
-            self.report({'WARNING'}, f'Poses imported. {action.name} is linked and can\'t be reordered')
-            return
-        else:
-            target = action
-        removed = move_keys(target, moved, {source: name for name, source in sources.items()})
-        context.scene.frame_end = max(context.scene.frame_end, *moved.values())
-        note = f'Reordered {len(moved)} poses in {target.name}'
-        if self.import_copy:
-            note += f' (copy of {action.name}, which is kept)'
-        if removed:
-            note += f'. Removed {removed} keys on frames that now hold another pose'
-        self.report({'INFO'}, note)
-
     def execute(self, context):
         obj = active(context)
         existing = {name: key for _, key, name in entries(obj)}
@@ -666,26 +550,10 @@ class ROBLOXFACS_OT_manage_poses(bpy.types.Operator):
             del owner[DISABLED_KEY]
         for name in removed:
             del obj[existing[name]]
-        if self.import_source and self.import_reorder == 'NONE':
-            # Nothing is reordered, so imported poses keep the frame they had on that object.
-            sources = {row.name: row.source_frame for row in (*self.rows, *self.combinations) if row.source_frame > 0}
-            taken = {frame for frame, _, _ in entries(obj)}
-            placed = []
-            for name in additions:
-                frame = sources.get(name, 0)
-                if frame and frame not in taken:
-                    if 'Frame0' not in obj:
-                        obj['Frame0'] = 'Neutral'
-                    obj[f'Frame{frame}'] = name
-                    taken.add(frame)
-                    placed.append(name)
-            additions = [name for name in additions if name not in placed]
         for name in additions:
             append_pose(obj, context.scene, name)
-        if additions or self.import_source:
-            context.scene.frame_end = max([context.scene.frame_end, *(frame for frame, _, _ in entries(obj))])
-        if self.import_source and self.import_reorder != 'NONE':
-            self.reorder_action(context, obj)
+        if additions:
+            context.scene.frame_end = max(context.scene.frame_end, *(frame for frame, _, _ in entries(obj)))
         sync_markers(context.scene, obj)
         refresh(context)
         from .pose_data import enabled_entries
@@ -700,12 +568,138 @@ class ROBLOXFACS_OT_manage_poses(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class ROBLOXFACS_OT_import_poses(bpy.types.Operator):
+    """Use the poses saved as custom properties on the selected object, including its combinations. Other poses are switched off, except the required ones. The Action can be reordered to match"""
+    bl_idname = 'roblox_facs.import_poses'
+    bl_label = 'Import Poses'
+    bl_options = {'REGISTER', 'UNDO'}
+
+    reorder: bpy.props.EnumProperty(
+        name='Reorder',
+        items=[('AVATAR', 'Avatar Rig', "Reorder the avatar rig's current Action to match the pose list", 'ARMATURE_DATA', 0),
+               ('SOURCE', "Object's Rig", 'Reorder the current Action of the rig the imported object uses', 'OBJECT_DATA', 1),
+               ('PICK', 'Choose Rig', 'Reorder the current Action of a rig you choose', 'EYEDROPPER', 2),
+               ('NONE', "Don't Reorder", 'Keep each imported pose on the frame it has on that object. '
+                'No Action is changed', 'CANCEL', 3)],
+        default='AVATAR')
+    rig: bpy.props.EnumProperty(name='Rig', items=rig_choices)
+    copy: bpy.props.BoolProperty(
+        name='Reorder a Copy',
+        description='Reorder a copy of the Action and use the copy on the rig. The original Action is kept as it is',
+        default=True)
+
+    @classmethod
+    def poll(cls, context):
+        obj = active(context)
+        if not (obj and obj.is_editable):
+            return False
+        if import_source(context)[0] is None:
+            cls.poll_message_set('Select an object with FACS pose custom properties')
+            return False
+        return True
+
+    def draw(self, context):
+        layout = self.layout
+        layout.use_property_split = True
+        layout.use_property_decorate = False
+        layout.prop(self, 'reorder')
+        if self.reorder == 'PICK':
+            layout.prop(self, 'rig')
+        if self.reorder != 'NONE':
+            layout.prop(self, 'copy')
+
+    def execute(self, context):
+        obj = active(context)
+        source, found = import_source(context)
+        if source is None:
+            self.report({'WARNING'}, 'Select an object with FACS pose custom properties')
+            return {'CANCELLED'}
+        existing = {name: frame for frame, _, name in entries(obj)}
+        base_names = [item[0] for item in _allowed]
+        core = set(base_names[:17])
+        # Combinations match by their parts, in any order.
+        listed = {frozenset(name.split('_')): name for name in existing if '_' in name}
+        sources = {}
+        for name, frame in found.items():
+            if '_' in name:
+                name = listed.get(frozenset(name.split('_')), '_'.join(sorted(name.split('_'))))
+            sources[name] = frame
+        additions = [name for name in base_names[:17] if name not in existing and name not in sources]
+        additions += sorted((name for name in sources if name not in existing), key=pose_sort_key)
+        disabled = {name for name in existing if name not in sources and name not in core}
+        owner = preference_owner(obj)
+        if disabled:
+            owner[DISABLED_KEY] = sorted(disabled)
+        elif DISABLED_KEY in owner:
+            del owner[DISABLED_KEY]
+        if self.reorder == 'NONE':
+            # Nothing is reordered, so imported poses keep the frame they had on that object.
+            taken = set(existing.values())
+            placed = []
+            for name in additions:
+                frame = sources.get(name, 0)
+                if frame and frame not in taken:
+                    if 'Frame0' not in obj:
+                        obj['Frame0'] = 'Neutral'
+                    obj[f'Frame{frame}'] = name
+                    taken.add(frame)
+                    placed.append(name)
+            additions = [name for name in additions if name not in placed]
+        for name in additions:
+            append_pose(obj, context.scene, name)
+        context.scene.frame_end = max([context.scene.frame_end, *(frame for frame, _, _ in entries(obj))])
+        note = f'Imported {len(found)} poses from {source.name}'
+        if self.reorder != 'NONE':
+            note = self.reorder_action(context, obj, source, sources, note)
+        sync_markers(context.scene, obj)
+        refresh(context)
+        self.report({'INFO'}, note)
+        return {'FINISHED'}
+
+    def reorder_action(self, context, obj, source, sources, note):
+        """Move each imported pose's keys from its frame on the imported object to its frame in the list."""
+        rig = reorder_rig(self, context, source)
+        animation = rig.animation_data if rig else None
+        action = animation.action if animation else None
+        if action is None:
+            return note + '. No Action reordered: ' + ('no rig found' if rig is None else rig.name + ' has no Action')
+        frames = {name: frame for frame, _, name in entries(obj)}
+        moved = {frame: frames[name] for name, frame in sources.items() if name in frames and frame != frames[name]}
+        if not moved:
+            return note + f'. {action.name} already matches the pose list'
+        if self.copy:
+            slot = animation.action_slot
+            target = action.copy()
+            target.name = action.name + ' Reordered'
+            action.use_fake_user = True
+            animation.action = target
+            if slot is not None and animation.action_slot is None:
+                match = next((s for s in target.slots if s.identifier == slot.identifier), None)
+                if match:
+                    animation.action_slot = match
+        elif not action.is_editable:
+            return note + f". {action.name} is linked and can't be reordered"
+        else:
+            target = action
+        removed = move_keys(target, moved, {frame: name for name, frame in sources.items()})
+        context.scene.frame_end = max(context.scene.frame_end, *moved.values())
+        note += f'. Reordered {len(moved)} poses in {target.name}'
+        if self.copy:
+            note += f' (copy of {action.name}, which is kept)'
+        if removed:
+            note += f'. Removed {removed} keys on frames that now hold another pose'
+        return note
+
+
 def draw_pose_actions(layout, obj, has_poses):
     actions = layout.row(align=True)
     actions.enabled = obj.is_editable
     actions.operator('roblox_facs.manage_poses', text='Manage Poses' if has_poses else 'Add Poses')
     if has_poses:
         actions.operator('object.remove_facs_poses', text='', icon='TRASH')
+    row = layout.row()
+    row.enabled = obj.is_editable
+    row.operator('roblox_facs.import_poses', text='Import', icon='IMPORT')
 
 
 def draw(layout, context):
@@ -827,7 +821,7 @@ def unregister_keymaps():
 
 
 classes = (ROBLOXFACS_PG_pose_row, ROBLOXFACS_UL_poses, ROBLOXFACS_OT_select_combination,
-           ROBLOXFACS_PT_add_combination, ROBLOXFACS_PT_generate_settings, ROBLOXFACS_OT_manage_poses, ROBLOXFACS_OT_sort_poses, ROBLOXFACS_OT_jump_to_pose)
+           ROBLOXFACS_PT_add_combination, ROBLOXFACS_PT_generate_settings, ROBLOXFACS_OT_manage_poses, ROBLOXFACS_OT_import_poses, ROBLOXFACS_OT_sort_poses, ROBLOXFACS_OT_jump_to_pose)
 
 
 def register(poses):
