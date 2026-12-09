@@ -338,14 +338,16 @@ class ROBLOXFACS_OT_manage_poses(bpy.types.Operator):
         ('SELECTED', 'From Selected', 'Check only the poses saved as custom properties on the selected object, '
          'including its combinations', 3)],
         get=lambda self: 0, set=bulk_selection, options={'SKIP_SAVE'})
-    generate: bpy.props.EnumProperty(
-        name='Generate Poses',
-        items=[('NONE', "Don't Generate", 'Only update the pose list. No keys are added or changed', 0),
-               ('EMPTY', 'Generate Missing Poses', 'Create keys for the ticked poses that have none yet. '
-                'Poses that already have keys are left as they are', 1),
-               ('ALL', 'Regenerate All Poses', 'Clear the face keys on every ticked pose and create new ones. '
-                'Neutral and body keys are kept. Ctrl+Z undoes it', 2)],
-        default='NONE', options={'SKIP_SAVE'})
+    generate: bpy.props.BoolProperty(
+        name='Generate Poses', description='Create face keys for the ticked poses when you press OK',
+        default=False, options={'SKIP_SAVE'})
+    generate_mode: bpy.props.EnumProperty(
+        name='Generate',
+        items=[('EMPTY', 'Fill Empty Poses', 'Create keys for the ticked poses that have none yet. '
+                'Poses that already have keys are left as they are', 0),
+               ('ALL', 'Replace All Poses', 'Clear the face keys on every ticked pose and create new ones. '
+                'Neutral and body keys are kept. Ctrl+Z undoes it', 1)],
+        default='EMPTY', options={'SKIP_SAVE'})
     first: bpy.props.EnumProperty(name='First Pose', items=combination_choices)
     second: bpy.props.EnumProperty(name='Second Pose', items=combination_choices)
     third: bpy.props.EnumProperty(name='Third Pose', items=combination_choices)
@@ -376,6 +378,9 @@ class ROBLOXFACS_OT_manage_poses(bpy.types.Operator):
                 row.frame = frame
                 row.enabled = name not in disabled
         self.first = self.second = self.third = 'NONE'
+        from ..facs_generate import generate_problem
+        if not generate_problem(context) and not self.generate_counts(context)[1]:
+            self.generate_mode = 'ALL'
         title = 'Manage Poses' if existing else 'Add Poses'
         return context.window_manager.invoke_props_dialog(self, width=380, title=title)
 
@@ -466,34 +471,44 @@ class ROBLOXFACS_OT_manage_poses(bpy.types.Operator):
                 copy.enabled = item.enabled
                 copy.source_frame = item.source_frame
         confirm.generate = self.generate
+        confirm.generate_mode = self.generate_mode
 
     def draw_generate(self, context, layout):
-        from ..facs_generate import generate_problem, keyed_frames, selected_pair
+        from ..facs_generate import generate_problem
         box = layout.box()
-        box.label(text='Generate Poses on OK', icon='ACTION')
         problem = generate_problem(context)
+        head = box.row(align=True)
+        toggle = head.row()
+        toggle.enabled = not problem
+        toggle.prop(self, 'generate')
+        settings = head.row()
+        settings.enabled = self.generate and not problem
+        settings.popover(panel='ROBLOXFACS_PT_generate_settings', text='', icon='PREFERENCES')
         if problem:
             line = box.row()
             line.enabled = False
             line.label(text=problem)
             return
+        ticked, missing = self.generate_counts(context)
+        choices = box.row(align=True)
+        choices.enabled = self.generate
+        option = choices.row(align=True)
+        option.enabled = bool(missing)
+        option.prop_enum(self, 'generate_mode', 'EMPTY', text=f'Fill Empty Poses ({missing})')
+        option = choices.row(align=True)
+        option.enabled = bool(ticked)
+        option.prop_enum(self, 'generate_mode', 'ALL', text=f'Replace All Poses ({ticked})')
+
+    def generate_counts(self, context):
+        """(ticked poses, ticked poses with no face keys) for the staged choices."""
+        from ..facs_generate import keyed_frames, selected_pair
         rig, _ = selected_pair(context)
         keyed = keyed_frames(rig)
         frames = {name: frame for frame, _, name in entries(active(context))}
         core = {item[0] for item in _allowed[:17]}
-        ticked = [row.name for row in self.rows if row.enabled or row.name in core]
-        ticked += [row.name for row in self.combinations if row.enabled]
-        missing = sum(frames.get(name) not in keyed for name in ticked)
-        choices = box.row(align=True)
-        choices.prop_enum(self, 'generate', 'NONE')
-        option = choices.row(align=True)
-        option.enabled = bool(missing)
-        option.prop_enum(self, 'generate', 'EMPTY', text=f'Only Missing ({missing})')
-        option = choices.row(align=True)
-        option.enabled = bool(ticked)
-        option.prop_enum(self, 'generate', 'ALL', text=f'Regenerate All ({len(ticked)})')
-        choices.separator(factor=0.5)
-        choices.popover(panel='ROBLOXFACS_PT_generate_settings', text='', icon='PREFERENCES')
+        names = [row.name for row in self.rows if row.enabled or row.name in core]
+        names += [row.name for row in self.combinations if row.enabled]
+        return len(names), sum(frames.get(name) not in keyed for name in names)
 
     def execute(self, context):
         obj = active(context)
@@ -556,7 +571,8 @@ class ROBLOXFACS_OT_manage_poses(bpy.types.Operator):
         from .pose_data import enabled_entries
         from ..facs_generate import generate_chosen
         try:
-            result = generate_chosen(context, [(frame, name) for frame, _, name in enabled_entries(obj)], self.generate)
+            result = generate_chosen(context, [(frame, name) for frame, _, name in enabled_entries(obj)],
+                                     self.generate_mode if self.generate else 'NONE')
         except Exception as exc:
             result = 'ERROR', str(exc)
         if result:
