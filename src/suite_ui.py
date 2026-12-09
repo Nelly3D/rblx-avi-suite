@@ -320,12 +320,6 @@ class RBXSUITE_PT_face(bpy.types.Panel):
             poses.enabled=not pose_preview.running()
             poses.use_property_split=False
             facs.pose_list.draw(poses,context)
-            tools=poses.column(align=True)
-            generate=tools.row()
-            generate.operator_context='INVOKE_DEFAULT'
-            from .controls.facs.pose_data import enabled_entries
-            generate.enabled=bool(enabled_entries(facs.pose_list.active(context)))
-            generate.operator('rbc.generate_facs',icon='ACTION')
         pose_preview.draw(l,context)
         from . import pose_mix
         pose_mix.draw(l,context)
