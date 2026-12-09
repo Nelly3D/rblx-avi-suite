@@ -3,7 +3,7 @@
 Reference: https://create.roblox.com/docs/avatar/dynamic-heads/facs-poses-reference
 Pose names describe the intended motion; skin weights still determine the surface.
 """
-import bpy,bmesh,json,math
+import bpy,json,math
 from mathutils import Matrix,Vector,Quaternion
 from bpy.props import FloatProperty,PointerProperty
 
@@ -352,62 +352,7 @@ def generate_chosen(context,poses,mode):
     return 'INFO',f'Generated {count} poses'
 
 
-def weighted_vertices(mesh,rig):
-    names={bone.name for bone in rig.data.bones if bone.use_deform}
-    groups={group.index for group in mesh.vertex_groups if group.name in names}
-    return {vertex.index for vertex in mesh.data.vertices
-            if sum(weight.group in groups and weight.weight>1e-7 for weight in vertex.groups)>4}
-
-
-class RBC_OT_select_excess_weights(bpy.types.Operator):
-    bl_idname='rbc.select_excess_weights'
-    bl_label='Select Vertices with More Than 4 Weights'
-    bl_description='Select full-body vertices influenced by more than four deform bones'
-    bl_options={'REGISTER','UNDO'}
-
-    def execute(self,context):
-        from . import selected_rig
-        rig=selected_rig(context)
-        mesh=context.scene.rbx_avatar_source
-        if not mesh or mesh.type!='MESH' or not rig:
-            self.report({'ERROR'},'Choose the Body in the Body panel and the Rig in Export Avatar')
-            return {'CANCELLED'}
-        if not any(mod.type=='ARMATURE' and mod.object==rig for mod in mesh.modifiers):
-            self.report({'ERROR'},'The body must use the chosen rig')
-            return {'CANCELLED'}
-        if mesh.name not in context.view_layer.objects:
-            self.report({'ERROR'},'The body is excluded from the current view layer')
-            return {'CANCELLED'}
-        if context.object and context.object.mode!='OBJECT':
-            bpy.ops.object.mode_set(mode='OBJECT')
-        from ..avatar_parts import members
-        # Every piece of a body collection that uses this rig is checked.
-        pieces=[piece for piece in members(mesh,context.scene) if piece==mesh or (
-            piece.name in context.view_layer.objects and not piece.hide_viewport and
-            any(mod.type=='ARMATURE' and mod.object==rig for mod in piece.modifiers))]
-        found={piece:weighted_vertices(piece,rig) for piece in pieces}
-        bpy.ops.object.select_all(action='DESELECT')
-        for piece in pieces:
-            piece.hide_set(False)
-            piece.select_set(True)
-        context.view_layer.objects.active=mesh
-        context.scene.tool_settings.mesh_select_mode=(True,False,False)
-        bpy.ops.object.mode_set(mode='EDIT')
-        for piece,indices in found.items():
-            edit=bmesh.from_edit_mesh(piece.data)
-            for face in edit.faces:face.select_set(False)
-            for edge in edit.edges:edge.select_set(False)
-            edit.verts.ensure_lookup_table()
-            for vertex in edit.verts:vertex.select_set(vertex.index in indices)
-            edit.select_history.clear()
-            edit.select_flush_mode()
-            bmesh.update_edit_mesh(piece.data,loop_triangles=False,destructive=False)
-        total=sum(len(indices) for indices in found.values())
-        self.report({'INFO'},f'Selected {total} vertices on {mesh.name}' if len(pieces)==1 else f'Selected {total} vertices on {len(pieces)} body pieces')
-        return {'FINISHED'}
-
-
-CLASSES=(RBC_OT_select_excess_weights,)
+CLASSES=()
 def register():
     from . import RBC_Settings
     RBC_Settings.facs_strength=FloatProperty(name='Pose Strength',description='Scale all generated facial movements and rotations; affects newly generated pose keys',default=1,min=.1,max=2)

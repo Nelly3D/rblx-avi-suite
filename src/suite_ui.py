@@ -320,7 +320,6 @@ class RBXSUITE_PT_face(bpy.types.Panel):
             poses.enabled=not pose_preview.running()
             poses.use_property_split=False
             facs.pose_list.draw(poses,context)
-            poses.operator('rbc.select_excess_weights',icon='VERTEXSEL')
         pose_preview.draw(l,context)
         from . import pose_mix
         pose_mix.draw(l,context)
