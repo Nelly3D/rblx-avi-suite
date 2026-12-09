@@ -569,24 +569,26 @@ class ROBLOXFACS_OT_manage_poses(bpy.types.Operator):
 
 
 class ROBLOXFACS_OT_import_poses(bpy.types.Operator):
-    """Use the poses saved as custom properties on the selected object, including its combinations. Other poses are switched off, except the required ones. The Action can be reordered to match"""
+    """Use the FACS poses saved as custom properties on the selected object, including its combinations. Other poses are switched off, except the required ones"""
     bl_idname = 'roblox_facs.import_poses'
     bl_label = 'Import Poses'
-    bl_options = {'REGISTER', 'UNDO'}
+    bl_options = {'UNDO'}
 
     reorder: bpy.props.EnumProperty(
-        name='Reorder',
-        items=[('AVATAR', 'Avatar Rig', "Reorder the avatar rig's current Action to match the pose list", 'ARMATURE_DATA', 0),
-               ('SOURCE', "Object's Rig", 'Reorder the current Action of the rig the imported object uses', 'OBJECT_DATA', 1),
-               ('PICK', 'Choose Rig', 'Reorder the current Action of a rig you choose', 'EYEDROPPER', 2),
-               ('NONE', "Don't Reorder", 'Keep each imported pose on the frame it has on that object. '
-                'No Action is changed', 'CANCEL', 3)],
+        name='Animation',
+        items=[('AVATAR', "Avatar Rig's Action", "Move the keys in the avatar rig's current Action", 'ARMATURE_DATA', 0),
+               ('SOURCE', "Imported Object's Rig", 'Move the keys in the current Action of the rig the imported object '
+                'is deformed by', 'OBJECT_DATA', 1),
+               ('PICK', 'Choose a Rig', 'Move the keys in the current Action of a rig you choose', 'EYEDROPPER', 2),
+               ('NONE', "Don't Move Keys", 'Each pose keeps the frame it has on the imported object, so the pose list '
+                'matches the Action as it is now. No Action is changed', 'CANCEL', 3)],
         default='AVATAR')
     rig: bpy.props.EnumProperty(name='Rig', items=rig_choices)
     copy: bpy.props.BoolProperty(
-        name='Reorder a Copy',
-        description='Reorder a copy of the Action and use the copy on the rig. The original Action is kept as it is',
-        default=True)
+        name='Work on a Copy of the Action',
+        description='Move the keys in a copy of the Action and put the copy on the rig. The original Action is kept '
+                    'as it is',
+        default=True, options={'SKIP_SAVE'})
 
     @classmethod
     def poll(cls, context):
@@ -594,19 +596,50 @@ class ROBLOXFACS_OT_import_poses(bpy.types.Operator):
         if not (obj and obj.is_editable):
             return False
         if import_source(context)[0] is None:
-            cls.poll_message_set('Select an object with FACS pose custom properties')
+            cls.poll_message_set('Select an object that has FACS pose custom properties (Frame1, Frame2...)')
             return False
         return True
 
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self, width=420, title='Import FACS Poses', confirm_text='Import')
+
     def draw(self, context):
         layout = self.layout
-        layout.use_property_split = True
-        layout.use_property_decorate = False
-        layout.prop(self, 'reorder')
-        if self.reorder == 'PICK':
-            layout.prop(self, 'rig')
+        source, found = import_source(context)
+        combos = sum('_' in name for name in found)
+        head = layout.box().column(align=True)
+        head.label(text=f'From {source.name if source else "nothing selected"}', icon='IMPORT')
+        head.label(text=f'{len(found) - combos} poses and {combos} combinations. Poses it doesn\'t have are '
+                   'switched off,')
+        head.label(text='except the required ones.')
+        box = layout.box().column()
+        box.label(text='Match the Animation', icon='ACTION')
+        text = box.column(align=True)
+        text.enabled = False
+        text.label(text="Your face poses are keys in a rig's Action, one pose per frame.")
         if self.reorder != 'NONE':
-            layout.prop(self, 'copy')
+            text.label(text='Imported poses are listed in category order, so their frames change.')
+            text.label(text="To keep every pose looking the same, each pose's keys move to its")
+            text.label(text='new frame. Choose the Action that holds the poses.')
+        box.prop(self, 'reorder', text='Animation')
+        if self.reorder == 'PICK':
+            box.prop(self, 'rig')
+        if self.reorder == 'NONE':
+            note = box.column(align=True)
+            note.enabled = False
+            note.label(text=f'Poses keep their frames from {source.name if source else "the object"}.')
+            note.label(text='No keys are moved.')
+            return
+        rig = reorder_rig(self, context, source)
+        action = rig.animation_data.action if rig and rig.animation_data else None
+        line = box.row()
+        line.enabled = False
+        line.label(text='Action: ' + (action.name if action else
+                                     ('no rig found' if rig is None else 'none on ' + rig.name)),
+                   icon='NONE' if action else 'ERROR')
+        copy = box.row()
+        copy.enabled = action is not None
+        copy.prop(self, 'copy')
 
     def execute(self, context):
         obj = active(context)
