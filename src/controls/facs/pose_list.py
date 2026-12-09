@@ -180,47 +180,51 @@ def import_source(context):
 
 
 def rig_candidates(context, source):
-    """(rigs, where they came from) for the imported object.
+    """[(rig, where it was found)] for the imported object, most likely first.
 
-    The object itself when it is a rig, else the rigs in its Armature modifiers,
-    else an armature it is parented to, else the avatar rig.
+    The object itself when it is a rig, the rigs in its Armature modifiers, an
+    armature it is parented to, then the avatar rig.
     """
+    found = []
+    def add(rig, origin):
+        if rig and rig.type == 'ARMATURE' and rig not in (item[0] for item in found):
+            found.append((rig, origin))
     if source is None:
-        return [], ''
+        return found
     if source.type == 'ARMATURE':
-        return [source], 'the selected rig'
-    rigs = []
+        add(source, 'selected')
     for modifier in getattr(source, 'modifiers', ()):
-        if modifier.type == 'ARMATURE' and modifier.object and modifier.object not in rigs:
-            rigs.append(modifier.object)
-    if rigs:
-        return rigs, 'Armature modifier'
+        if modifier.type == 'ARMATURE':
+            add(modifier.object, 'Armature modifier')
     parent = source.parent
     while parent:
         if parent.type == 'ARMATURE':
-            return [parent], 'parent'
+            add(parent, 'parent')
+            break
         parent = parent.parent
-    rig = context.scene.rbc_armature
-    return ([rig], 'avatar rig') if rig else ([], '')
+    add(context.scene.rbc_armature, 'avatar rig')
+    return found
 
 
-_rig_items = []
+_rig_items = {}
 
 
 def rig_choices(self, context):
-    # Blender needs the strings kept alive while the menu is open.
-    global _rig_items
-    rigs, _ = rig_candidates(context, import_source(context)[0])
-    _rig_items = [(obj.name, obj.name, '', 'ARMATURE_DATA', index) for index, obj in enumerate(rigs)]
-    return _rig_items or [('NONE', 'No rig', '', 'NONE', 0)]
+    # Blender keeps pointers to these strings, so each list is built once and kept.
+    found = tuple((rig.name, origin) for rig, origin in rig_candidates(context, import_source(context)[0]))
+    if found not in _rig_items:
+        _rig_items[found] = [(name, f'{name}  ({origin})', f'Found as the {origin}', 'ARMATURE_DATA', index)
+                             for index, (name, origin) in enumerate(found)] or [('NONE', 'No rig found', '', 'ERROR', 0)]
+    return _rig_items[found]
 
 
 def reorder_rig(operator, context, source):
     """The rig whose current Action Import changes, or None."""
-    rigs, _ = rig_candidates(context, source)
-    if len(rigs) > 1:
-        return next((rig for rig in rigs if rig.name == operator.rig), rigs[0])
-    return rigs[0] if rigs else None
+    picked = context.window_manager.rbx_import_rig
+    if picked is not None:
+        return picked
+    found = [rig for rig, _ in rig_candidates(context, source)]
+    return next((rig for rig in found if rig.name == operator.rig), found[0] if found else None)
 
 
 def combination_choices(self, context):
@@ -582,10 +586,9 @@ class ROBLOXFACS_OT_import_poses(bpy.types.Operator):
                     "its new frame in the rig's Action so every pose still looks the same. Off: poses keep their "
                     'frames and no keys move',
         default=True, options={'SKIP_SAVE'})
-    rig: bpy.props.EnumProperty(name='Rig', description='The object uses more than one rig. Choose the one whose '
-                                'Action holds the poses', items=rig_choices)
+    rig: bpy.props.EnumProperty(name='Rig', description="The rig whose Action holds the poses", items=rig_choices)
     copy: bpy.props.BoolProperty(
-        name='Work on a Copy',
+        name='Duplicate Action and Reorder',
         description='Move the keys in a copy of the Action and put the copy on the rig. The original Action is kept '
                     'as it is',
         default=True, options={'SKIP_SAVE'})
@@ -601,6 +604,7 @@ class ROBLOXFACS_OT_import_poses(bpy.types.Operator):
         return True
 
     def invoke(self, context, event):
+        context.window_manager.rbx_import_rig = None
         return context.window_manager.invoke_props_dialog(self, width=360, title='Import FACS Poses', confirm_text='Import')
 
     def draw(self, context):
@@ -611,16 +615,17 @@ class ROBLOXFACS_OT_import_poses(bpy.types.Operator):
         layout.prop(self, 'move')
         if not self.move:
             return
-        rigs, origin = rig_candidates(context, source)
+        wm = context.window_manager
         box = layout.column()
-        if len(rigs) > 1:
-            box.prop(self, 'rig')
+        box.label(text='Rig with the poses:')
+        found = box.column(align=True)
+        found.active = wm.rbx_import_rig is None
+        found.prop(self, 'rig', expand=True)
+        box.prop(wm, 'rbx_import_rig', text='Other Rig')
         rig = reorder_rig(self, context, source)
         action = rig.animation_data.action if rig and rig.animation_data else None
-        info = box.column(align=True)
+        info = box.row()
         info.enabled = False
-        if rig and len(rigs) == 1:
-            info.label(text=f'Rig: {rig.name} ({origin})', icon='ARMATURE_DATA')
         info.label(text='Action: ' + (action.name if action else ('no rig found' if rig is None else 'none')),
                    icon='ACTION' if action else 'ERROR')
         row = box.row()
@@ -856,6 +861,10 @@ def register(poses):
     bpy.types.Scene.rbx_generate_poses = bpy.props.BoolProperty(
         name='Generate Poses', description='Create face keys for the ticked poses when you press OK',
         default=True)
+    # The Import pop-up's own rig pick; operators can't hold object pointers.
+    bpy.types.WindowManager.rbx_import_rig = bpy.props.PointerProperty(
+        type=bpy.types.Object, name='Other Rig', description='Pick another rig, in the viewport or from the list',
+        poll=lambda self, obj: obj.type == 'ARMATURE', options={'SKIP_SAVE'})
     bpy.types.WindowManager.roblox_facs_row_index = bpy.props.IntProperty(
         min=-1, options={'SKIP_SAVE'}, get=playhead_pose_index, set=select_pose_frame)
     bpy.app.timers.register(tick, first_interval=0.1, persistent=True)
@@ -867,7 +876,7 @@ def unregister():
     unregister_keymaps()
     if bpy.app.timers.is_registered(tick):
         bpy.app.timers.unregister(tick)
-    for name in ('roblox_facs_rows', 'roblox_facs_row_index'):
+    for name in ('roblox_facs_rows', 'roblox_facs_row_index', 'rbx_import_rig'):
         if hasattr(bpy.types.WindowManager, name):
             delattr(bpy.types.WindowManager, name)
     if hasattr(bpy.types.Scene, 'rbx_generate_poses'):
