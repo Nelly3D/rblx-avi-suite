@@ -1,25 +1,23 @@
 """Export-only FACS metadata and structural reference-rig face-root discovery."""
-import bpy,json,re
+import bpy,json
 
 MAP_KEY='rbc_facs_export_map'
 
-def definitions(body,scene):
+def definitions(scene):
+    """The avatar rig's pose list: {'Frame0': 'Neutral', 'Frame1': pose, ...}."""
     rig=getattr(scene,'rbc_armature',None)
     if rig and MAP_KEY in rig:
         try:return json.loads(rig[MAP_KEY])
         except (ValueError,TypeError):raise RuntimeError('FACS pose list is unreadable; restore its mapping before export')
-    from .suite_ui import legacy_facs
-    values=legacy_facs(body,scene) if body else {}
-    if any(re.fullmatch(r'Frame\d+',k) for k in values):return values
-    from .controls.facs import get_selected_pose_list_from_settings
-    poses=get_selected_pose_list_from_settings(scene.roblox_facs_settings)
-    return {'Frame0':'Neutral',**{'Frame'+str(i):name for i,name in enumerate(poses,1)}} if poses else {}
+    return {}
 
 class PoseStore:
-    """Dictionary facade: pose tools edit rig settings, never the working mesh."""
-    def __init__(self,body,scene):self.body=body;self.scene=scene;self._values=None
+    """Dictionary facade over the pose list saved on the avatar rig."""
+    def __init__(self,scene):self.scene=scene;self._values=None
+    @property
+    def rig(self):return self.scene.rbc_armature
     def values(self):
-        if self._values is None:self._values=definitions(self.body,self.scene)
+        if self._values is None:self._values=definitions(self.scene)
         return self._values
     def keys(self):return self.values().keys()
     def get(self,key,default=None):return self.values().get(key,default)
@@ -30,16 +28,18 @@ class PoseStore:
     def __delitem__(self,key):
         values=self.values();del values[key];self.save(values)
     def save(self,values):
-        rig=self.scene.rbc_armature
+        rig=self.rig
         if not rig:raise RuntimeError('Select your rig and press Use as Avatar Rig first')
         rig[MAP_KEY]=json.dumps(values,ensure_ascii=False);self._values=dict(values)
-    def __getattr__(self,name):return getattr(self.body,name)
+    def clear(self):
+        rig=self.rig
+        if rig and MAP_KEY in rig:del rig[MAP_KEY]
+        self._values=None
+    def __getattr__(self,name):return getattr(self.rig,name)
 
-def store(obj,scene=None):
-    scene=scene or bpy.context.scene
-    if isinstance(obj,PoseStore):return obj
-    if obj and obj==getattr(scene,'rbx_avatar_source',None) and getattr(scene,'rbc_armature',None):return PoseStore(obj,scene)
-    return obj
+def store(scene):
+    """The pose list of the scene's avatar rig, or None without a rig."""
+    return PoseStore(scene) if getattr(scene,'rbc_armature',None) else None
 
 def reference_tree(rig):
     from .controls.maintenance import is_generated,manifest
@@ -86,10 +86,6 @@ def root_joint(scene,hint='',ignore_override=False):
     if MAP_KEY in rig:
         try:hints.append(json.loads(rig[MAP_KEY]).get('RootFaceJoint',''))
         except (ValueError,TypeError,AttributeError):pass
-    body=getattr(scene,'rbx_avatar_source',None)
-    if body:hints.append(body.get('RootFaceJoint',''))
-    from .suite_ui import legacy_facs
-    if body:hints.append(legacy_facs(body,scene).get('RootFaceJoint',''))
     explicit=list(hints)
     hints.append(settings.head)
     for name in hints:

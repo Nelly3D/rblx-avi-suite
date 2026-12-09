@@ -990,7 +990,7 @@ def export_bundle(context, obj, filepath, options, active_uv=False):
             if clone.type == 'ARMATURE':
                 from .facs_keys import prepare_export_action
                 from .suite_ui import export_facs
-                prepare_export_action(clone, export_facs(obj, scene), owned)
+                prepare_export_action(clone, export_facs(scene), owned)
             clone['_rbx_temporary_export'] = True
             clone['rbx_export_name'] = original.get('rbx_attachment_name') or original.get('rbx_cage_name') or original.name
             clone.hide_viewport = False
@@ -1076,7 +1076,7 @@ def export_bundle(context, obj, filepath, options, active_uv=False):
                     part.data.uv_layers.active_index = 0
                     part.data.uv_layers[0].active_render = True
         from .suite_ui import prepare_export_metadata
-        prepare_export_metadata(obj,parts,clones)
+        prepare_export_metadata(parts,clones)
         convert(parts,scene.rbx_suite_uv,filepath,export_resources)
         export_warnings.extend(export_resources.warnings)
         with context.temp_override(scene=temporary_scene, view_layer=temporary_scene.view_layers[0]):
@@ -1253,7 +1253,7 @@ class RBXAVATAR_OT_export(bpy.types.Operator, ExportHelper):
         self.use_custom_props = True
         self.add_leaf_bones = False
         from .suite_ui import export_facs
-        try:facs=export_facs(context.scene.rbx_avatar_source,context.scene) if context.scene.rbx_avatar_source else {}
+        try:facs=export_facs(context.scene)
         except RuntimeError as exc:
             self.report({'ERROR'},str(exc));return {'CANCELLED'}
         self.bake_anim = any(re.fullmatch(r'Frame[1-9]\d*',key) for key in facs)

@@ -21,7 +21,7 @@ def pose_names(context):
     from .controls.facs.pose_data import enabled_definitions
     scene = context.scene
     try:
-        mapping = enabled_definitions(scene.rbx_avatar_source, scene)
+        mapping = enabled_definitions(scene)
     except RuntimeError:
         return []
     return [name for key, name in mapping.items() if re.fullmatch(r'Frame\d+', key)

@@ -90,7 +90,7 @@ def prepare(context,mode='COPY',hide_originals=True):
     old_root=scene.rbx_face_root_override
     old_mode=scene.rbx_suite_uv;old_caps=scene.rbx_export_caps;old_pose=scene.rbx_export_current_body_pose
     if context.mode=='POSE':bpy.ops.object.mode_set(mode='OBJECT')
-    options=dict(bake_anim=any(re.fullmatch(r'Frame[1-9]\d*',key) for key in export_facs(body,scene)),
+    options=dict(bake_anim=any(re.fullmatch(r'Frame[1-9]\d*',key) for key in export_facs(scene)),
         bake_anim_use_all_actions=False,bake_anim_use_nla_strips=False,bake_anim_simplify_factor=0.,
         bake_anim_step=1.,bake_anim_force_startend_keying=scene.rbx_export_force_keys,
         use_mesh_modifiers=True,add_leaf_bones=False,use_armature_deform_only=True,
