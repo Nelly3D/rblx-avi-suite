@@ -52,53 +52,16 @@ class RBXSUITE_OT_find_face_root(bpy.types.Operator):
 
 def is_facs(key):return key=='RootFaceJoint' or bool(re.fullmatch(r'Frame\d+',key))
 
-def legacy_facs(body,scene):
-    """Use explicit body definitions first, then a same-rig legacy head."""
-    def props(obj):return {k:obj[k] for k in obj.keys() if is_facs(k)} if obj else {}
-    def frames(values):return any(re.fullmatch(r'Frame\d+',k) for k in values)
-    def rig_of(obj):
-        rigs={m.object for m in obj.modifiers if m.type=='ARMATURE' and m.object} if obj and obj.type=='MESH' else set()
-        parent=obj.parent if obj else None
-        while parent:
-            if parent.type=='ARMATURE':rigs.add(parent)
-            parent=parent.parent
-        return rigs
-    own=props(body);result=dict(own)
-    rigs=rig_of(body)
-    if not frames(result):
-        # Mesh-data properties are also supported, without treating UI presets
-        # as actual saved Frame mappings.
-        mesh=props(body.data)
-        if frames(mesh):result=mesh|own
-        else:
-            candidates=[o for o in scene.objects if o!=body and o.type=='MESH' and not o.get('_rbx_temporary_export') and frames(props(o)) and bool(rig_of(o)&rigs)]
-            remembered={getattr(r,'rbc_facs_body',None) for r in rigs}
-            preferred=[o for o in candidates if o in remembered]
-            if not preferred:preferred=[o for o in candidates if o.name=='Head_Geo']
-            if not preferred:preferred=candidates
-            if preferred:
-                sets=[props(o) for o in preferred]
-                if any(values!=sets[0] for values in sets[1:]):
-                    raise RuntimeError('Conflicting FACS mappings on this rig. Set the intended Frame properties on Body before exporting.')
-                result=sets[0]|own
-    if frames(result):
-        result.setdefault('Frame0','Neutral')
-        if not result.get('RootFaceJoint'):
-            settings=getattr(scene,'roblox_facs_settings',None)
-            name=settings.root_face_joint.strip() if settings else ''
-            if name and any(name in rig.data.bones for rig in rigs):result['RootFaceJoint']=name
-    return result
-
-def export_facs(body,scene):
+def export_facs(scene):
     from . import facs_workflow
     from .controls.facs.pose_data import enabled_definitions
-    values=enabled_definitions(body,scene)
+    values=enabled_definitions(scene)
     if values:
         values['RootFaceJoint']=facs_workflow.root_joint(scene,values.get('RootFaceJoint',''))
     return values
 
-def prepare_export_metadata(body,parts,clones):
-    facs=export_facs(body,bpy.context.scene)
+def prepare_export_metadata(parts,clones):
+    facs=export_facs(bpy.context.scene)
     for obj in parts+clones:
         if obj.get('rbx_export_name','').endswith('_Att'):
             continue

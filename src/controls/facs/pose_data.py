@@ -3,10 +3,9 @@ import re
 
 
 def entries(obj):
+    """(frame, 'FrameN', pose) rows of a pose list (a PoseStore), Neutral excluded."""
     if obj is None:
         return []
-    from ...facs_workflow import store
-    obj=store(obj)
     result = []
     for key in obj.keys():
         match = re.fullmatch(r"Frame(\d+)", key)
@@ -19,9 +18,7 @@ DISABLED_KEY = 'rbc_facs_disabled_poses'
 
 
 def preference_owner(obj):
-    from ...facs_workflow import PoseStore, store
-    obj = store(obj)
-    return obj.scene.rbc_armature if isinstance(obj, PoseStore) else obj
+    return obj.rig if obj is not None else None
 
 
 def disabled_poses(obj):
@@ -44,18 +41,16 @@ def enabled_entries(obj):
     return [row for row in rows if row[2] not in disabled]
 
 
-def enabled_definitions(body, scene):
+def enabled_definitions(scene):
     from ...facs_workflow import definitions, store
-    mapping = definitions(body, scene)
+    mapping = definitions(scene)
     expression_keys = [key for key in mapping if re.fullmatch(r'Frame[1-9]\d*', key)]
-    disabled = effective_disabled(store(body, scene), [mapping[key] for key in expression_keys])
+    disabled = effective_disabled(store(scene), [mapping[key] for key in expression_keys])
     return {key: name for key, name in mapping.items()
             if key not in expression_keys or name not in disabled}
 
 
 def synchronize(obj, scene, poses, frames=None):
-    from ...facs_workflow import store
-    obj=store(obj,scene)
     old = entries(obj)
     if poses and 'Frame0' not in obj:
         obj['Frame0'] = 'Neutral'
@@ -68,16 +63,7 @@ def synchronize(obj, scene, poses, frames=None):
 
 def append_pose(obj, scene, name):
     """Append without closing pre-existing frame gaps or moving other poses."""
-    from ...facs_workflow import store
-    obj=store(obj,scene)
     frame = max((row[0] for row in entries(obj)), default=0) + 1
-    return place_pose(obj, scene, name, frame)
-
-
-def place_pose(obj, scene, name, frame):
-    """Put a pose on a given frame; the caller checks the frame is free."""
-    from ...facs_workflow import store
-    obj=store(obj,scene)
     if 'Frame0' not in obj:
         obj['Frame0'] = 'Neutral'
     obj[f'Frame{frame}'] = name
@@ -134,7 +120,7 @@ def migrate(scene):
     if not settings.marker_backup_valid:
         return
     from ...facs_workflow import store
-    obj=store(scene.rbx_avatar_source,scene)
+    obj=store(scene)
     generated={(name,frame) for frame,_,name in entries(obj)}
     backup=json.loads(settings.saved_timeline_markers or '[]')
     for m in list(scene.timeline_markers):
@@ -156,16 +142,53 @@ def migrate(scene):
 
 
 
+def move_keys(action, moved, names):
+    """Move every whole-frame key on a frame in ``moved`` ({old: new}) to its new frame.
+
+    Keys already on a new frame that is not itself moving are removed first, so
+    two poses never share a frame. Pose markers named after the moved pose
+    (``names`` = {old frame: pose}) move too. Returns the number of keys removed.
+    """
+    import json
+    from ...facs_keys import _curves
+    cleared = set(moved.values()) - set(moved)
+    removed = 0
+    for curve in _curves(action):
+        points = curve.keyframe_points
+        changed = False
+        for index in reversed(range(len(points))):
+            x = points[index].co.x
+            if abs(x - round(x)) < 1e-4 and round(x) in cleared:
+                points.remove(points[index], fast=True)
+                removed += 1
+                changed = True
+        for key in points:
+            frame = round(key.co.x)
+            if abs(key.co.x - frame) < 1e-4 and frame in moved:
+                delta = moved[frame] - key.co.x
+                key.co.x += delta
+                key.handle_left.x += delta
+                key.handle_right.x += delta
+                changed = True
+        if changed:
+            curve.update()
+    markers = [m for m in action.pose_markers if m.frame in moved and m.name == names.get(m.frame)]
+    for marker in markers:
+        marker.frame = moved[marker.frame]
+    owned_key = '_rbx_owned_pose_markers'
+    if owned_key in action:
+        owned = [[name, moved.get(frame, frame) if names.get(frame) == name else frame]
+                 for name, frame in json.loads(action[owned_key])]
+        action[owned_key] = json.dumps(sorted(owned))
+    return removed
+
+
 def renumber(obj, scene, order_key):
     """Reorder the pose list in place and move each pose's keys and markers with it.
 
     The same frame numbers are reused, so keys on other frames are never touched.
     Nothing changes when an action holding the poses can't be edited.
     """
-    import json
-    from ...facs_workflow import store
-    from ...facs_keys import _curves
-    obj = store(obj, scene)
     rows = entries(obj)
     frames = [frame for frame, _, _ in rows]
     ordered = sorted(rows, key=lambda row: order_key(row[2]))
@@ -176,27 +199,8 @@ def renumber(obj, scene, order_key):
     if action and not action.is_editable:
         return {}
     names = {frame: name for frame, _, name in rows}
-    for action in ([action] if action else []):
-        for curve in _curves(action):
-            changed = False
-            for key in curve.keyframe_points:
-                frame = round(key.co.x)
-                if abs(key.co.x - frame) < 1e-4 and frame in moved:
-                    delta = moved[frame] - key.co.x
-                    key.co.x += delta
-                    key.handle_left.x += delta
-                    key.handle_right.x += delta
-                    changed = True
-            if changed:
-                curve.update()
-        markers = [m for m in action.pose_markers if m.frame in moved and m.name == names[m.frame]]
-        for marker in markers:
-            marker.frame = moved[marker.frame]
-        owned_key = '_rbx_owned_pose_markers'
-        if owned_key in action:
-            owned = [[name, moved.get(frame, frame) if names.get(frame) == name else frame]
-                     for name, frame in json.loads(action[owned_key])]
-            action[owned_key] = json.dumps(sorted(owned))
+    if action:
+        move_keys(action, moved, names)
     markers = [m for m in scene.timeline_markers if m.frame in moved and m.name == names[m.frame]]
     for marker in markers:
         marker.frame = moved[marker.frame]

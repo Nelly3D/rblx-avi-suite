@@ -54,7 +54,7 @@ class PoseSampler:
         from .facs_keys import bone_channels
         scene = context.scene
         from .controls.facs.pose_data import enabled_definitions
-        mapping = enabled_definitions(scene.rbx_avatar_source, scene)
+        mapping = enabled_definitions(scene)
         frames = {key: int(frame[5:]) for frame, key in mapping.items()
                   if frame.startswith('Frame') and frame[5:].isdigit() and isinstance(key, str)}
         if 'Neutral' not in frames:
