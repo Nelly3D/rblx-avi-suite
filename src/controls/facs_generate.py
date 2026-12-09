@@ -3,11 +3,10 @@
 Reference: https://create.roblox.com/docs/avatar/dynamic-heads/facs-poses-reference
 Pose names describe the intended motion; skin weights still determine the surface.
 """
-import bpy,bmesh,json,math,re
+import bpy,bmesh,json,math
 from mathutils import Matrix,Vector,Quaternion
 from bpy.props import FloatProperty,PointerProperty
 
-REFERENCE='https://create.roblox.com/docs/avatar/dynamic-heads/facs-poses-reference'
 
 def selected_pair(context):
     from . import selected_rig
@@ -18,14 +17,6 @@ def selected_pair(context):
     if not any(m.type=='ARMATURE' and m.object==rig for m in mesh.modifiers):raise ValueError('The body must use the chosen rig.')
     return rig,mesh
 
-
-def clear_face_curves(action,names):
-    if not action:return
-    containers=[action.fcurves] if hasattr(action,'fcurves') else [bag.fcurves for layer in action.layers for strip in layer.strips for bag in getattr(strip,'channelbags',[])]
-    prefixes=tuple('pose.bones['+json.dumps(n)+']' for n in names)
-    for curves in containers:
-        for curve in list(curves):
-            if curve.data_path.startswith(prefixes):curves.remove(curve)
 
 class FacePose:
     def __init__(self,obj,settings):
@@ -203,115 +194,163 @@ class FacePose:
             for n,location in locations.items():self.obj.pose.bones[n].location=location
             self.update()
 
-def generate_poses(obj,mesh,context):
-    from .facs.pose_data import enabled_entries
+def face_controls(rig):
+    """Facial control bones the generator keys, from the rig's Generate Controls manifest."""
+    return [n for n in json.loads(rig.get('rbc_manifest','{}')).get('facial_controls',()) if n in rig.pose.bones]
+
+
+def face_curves(rig):
+    """The current action's curves (transforms and follow values) on the facial controls."""
+    from ..facs_keys import _curves
+    animation=rig.animation_data
+    action=animation.action if animation else None
+    if action is None:return []
+    prefixes=tuple('pose.bones['+json.dumps(n)+']' for n in face_controls(rig))
+    return [c for c in _curves(action,animation.action_slot) if c.data_path.startswith(prefixes)]
+
+
+def keyed_frames(rig):
+    """Whole frames that have a key on any facial control."""
+    frames=set()
+    for curve in face_curves(rig):
+        frames.update(round(k.co.x) for k in curve.keyframe_points if abs(k.co.x-round(k.co.x))<1e-4)
+    return frames
+
+
+def generate_problem(context):
+    """Why poses can't be generated for the avatar rig, or ''."""
+    try:rig,_=selected_pair(context)
+    except ValueError:return 'Needs a rig made with Generate Controls and the body that uses it'
+    if json.loads(rig['rbc_manifest']).get('transfer_mode')=='BODY':return 'This rig kept its face animation on the original bones'
+    if not face_controls(rig):return 'Map the face controls in Rigging first'
+    action=rig.animation_data.action if rig.animation_data else None
+    if action and not action.is_editable:return "The rig's Action is linked and can't be keyed"
+    return ''
+
+
+def clear_frames(rig,frames):
+    """Delete the facial-control keys on these frames; other bones keep theirs."""
+    for curve in face_curves(rig):
+        points=curve.keyframe_points
+        for index in reversed(range(len(points))):
+            x=points[index].co.x
+            if abs(x-round(x))<1e-4 and round(x) in frames:points.remove(points[index],fast=True)
+        curve.update()
+    # Drop curves left with no keys.
+    from bpy_extras import anim_utils
+    bag=anim_utils.action_get_channelbag_for_slot(rig.animation_data.action,rig.animation_data.action_slot)
+    for curve in face_curves(rig):
+        if bag and not len(curve.keyframe_points):bag.fcurves.remove(curve)
+
+
+def generate_poses(rig,mesh,context,poses,replace=()):
+    """Key the given (frame, pose) pairs into the rig's current action.
+
+    Only those frames get keys. Frames in ``replace`` first lose their facial
+    keys, but only when their pose can be generated. Any facial control that has no key on Neutral
+    (frame 0) gets one at rest, so a pose never spreads to the whole timeline.
+    Returns (generated pose names, [(pose, reason)] skipped).
+    """
     from .v3 import key_transform
-    mapping=enabled_entries(mesh)
-    if not mapping:raise ValueError('Add poses to the FACS pose list first.')
-    data=json.loads(obj['rbc_manifest'])
-    if data.get('transfer_mode')=='BODY':raise ValueError('This rig retained facial animation on original bones. Regenerate without animation transfer, or enable Transfer Face, before generating FACS controls.')
-    old_action=obj.animation_data.action if obj.animation_data else None
-    old_slot=obj.animation_data.action_slot if obj.animation_data else None
+    from .facs.pose_data import sync_markers
+    from .facs.pose_list import active
+    from .facs.pose_data import entries
+    animation=rig.animation_data_create()
+    action=animation.action;slot=animation.action_slot
     frame=context.scene.frame_current;subframe=context.scene.frame_subframe
-    old_pose={p.name:p.matrix_basis.copy() for p in obj.pose.bones}
-    old_props={p.name:{k:p[k] for k in ('jaw_follow','eye_follow') if k in p} for p in obj.pose.bones}
+    old_pose={p.name:p.matrix_basis.copy() for p in rig.pose.bones}
+    old_props={p.name:{k:p[k] for k in ('jaw_follow','eye_follow') if k in p} for p in rig.pose.bones}
     auto=context.scene.tool_settings.use_keyframe_insert_auto;context.scene.tool_settings.use_keyframe_insert_auto=False
-    obj['rbc_busy']=True
-    created=None
+    rig['rbc_busy']=True
     try:
-        if old_action:old_action.use_fake_user=True
-        obj.animation_data_create().action=None
-        builder=FacePose(obj,obj.rbc_settings)
+        # Without an action the poses can be built from rest without the
+        # current keys pulling the bones back on every update.
+        animation.action=None
+        builder=FacePose(rig,rig.rbc_settings)
         cached=[];skipped=[]
-        for frame_number,name in [(0,'Neutral')]+[(f,n) for f,key,n in mapping]:
+        for number,name in poses:
             builder.reset()
             try:builder.apply(name)
-            except ValueError as exc:skipped.append({'frame':frame_number,'pose':name,'reason':str(exc)});continue
-            poses={n:(obj.pose.bones[n].matrix_basis.copy(),{k:obj.pose.bones[n][k] for k in ('jaw_follow','eye_follow') if k in obj.pose.bones[n]}) for n in builder.names}
-            cached.append((frame_number,name,poses))
-        if len(cached)<2:raise ValueError('No requested pose could be generated: '+'; '.join(s['reason'] for s in skipped[:3]))
-        created=old_action.copy() if old_action else bpy.data.actions.new(obj.name+' FACS')
-        created.name=obj.name+' · FACS Poses';created.use_fake_user=True
-        clear_face_curves(created,set(builder.names)|{n for n,role in builder.roles.items() if role not in ('BODY','UNASSIGNED')})
-        obj.animation_data.action=created
-        if old_slot and hasattr(created,'slots'):
-            slot=next((s for s in created.slots if s.identifier==old_slot.identifier),None)
-            if slot:obj.animation_data.action_slot=slot
-        for time,name,poses in cached:
-            for n,(mat,props) in poses.items():
-                p=obj.pose.bones[n];p.matrix_basis=mat;key_transform(p,time)
-                for k,value in props.items():p[k]=value;p.keyframe_insert('['+json.dumps(k)+']',frame=time,group=n)
-        # Unsupported slots must never interpolate another expression into Studio.
-        for item in skipped:
+            except ValueError as exc:skipped.append((name,str(exc)));continue
+            cached.append((number,name,{n:(rig.pose.bones[n].matrix_basis.copy(),{k:rig.pose.bones[n][k] for k in ('jaw_follow','eye_follow') if k in rig.pose.bones[n]}) for n in builder.names}))
+        builder.reset()
+        if action is None:
+            action=bpy.data.actions.new(rig.name+' FACS Poses')
+        animation.action=action
+        if slot is not None and animation.action_slot is None and hasattr(action,'slots'):
+            match=next((s for s in action.slots if s.identifier==slot.identifier),None)
+            if match:animation.action_slot=match
+        cleared={number for number,_,_ in cached}&set(replace)
+        if cleared:clear_frames(rig,cleared)
+        if cached:
+            # Give Neutral (frame 0) a rest key on every channel that has none,
+            # so a new key never spreads one pose over the whole timeline.
+            existing={(c.data_path,c.array_index) for c in face_curves(rig)}
+            neutral={(c.data_path,c.array_index) for c in face_curves(rig) if any(abs(k.co.x)<1e-4 for k in c.keyframe_points)}
             for n in builder.names:
-                p=obj.pose.bones[n];p.matrix_basis=Matrix.Identity(4);key_transform(p,item['frame'])
-                for key,value in builder.props.get(n,{}).items():
-                    p[key]=value;p.keyframe_insert('['+json.dumps(key)+']',frame=item['frame'],group=n)
-        from .v3 import action_curves
-        prefixes=tuple('pose.bones['+json.dumps(n)+']' for n in builder.names)
-        for curve in action_curves(created):
-            if curve.data_path.startswith(prefixes):
-                for key in curve.keyframe_points:key.interpolation='LINEAR'
-        obj.rbc_facs_body=mesh
-        from ..facs_workflow import store
-        mapping_store=store(mesh,context.scene)
-        if 'Frame0' not in mapping_store:mapping_store['Frame0']='Neutral'
-        if hasattr(mapping_store,'save'):mapping_store.save(mapping_store.values())
-        context.scene.roblox_facs_settings.root_armature=obj
-        context.scene.frame_start=min(context.scene.frame_start,0)
-        context.scene.frame_end=max(context.scene.frame_end,max(f for f,key,n in mapping))
-        weighted=set()
-        for vertex in mesh.data.vertices:
-            weighted.update(mesh.vertex_groups[g.group].name for g in vertex.groups if g.weight>.0001)
-        deform_names={b.name for b in obj.data.bones if b.use_deform and not b.get('rbc_generated')}
-        excess_weights=sum(sum(g.weight>1e-7 and mesh.vertex_groups[g.group].name in deform_names for g in vertex.groups)>4 for vertex in mesh.data.vertices)
-        no_weights=[n for n,role in builder.roles.items() if role not in ('BODY','UNASSIGNED') and n not in weighted]
-        nondeform=[n for n,role in builder.roles.items() if role not in ('BODY','UNASSIGNED') and not obj.data.bones[n].use_deform]
-        report={'action':created.name,'generated':[{'frame':f,'pose':n} for f,n,_ in cached],'skipped':skipped,'unweighted_bones':no_weights,'nondeforming_bones':nondeform,'reference':REFERENCE,'vertices_over_four_weights':excess_weights}
-        # Keep unsupported mappings out of the export list, without editing meshes.
-        for item in skipped:
-            key='Frame'+str(item['frame'])
-            if mapping_store.get(key)==item['pose']:del mapping_store[key]
-        obj['rbc_facs_report']=json.dumps(report)
-        context.scene.frame_set(frame,subframe=subframe);builder.update()
-        from .facs.pose_data import sync_markers
-        sync_markers(context.scene,mapping_store)
-        return report
+                p=rig.pose.bones[n];p.matrix_basis=Matrix.Identity(4)
+                rotation='rotation_euler' if p.rotation_mode not in ('QUATERNION','AXIS_ANGLE') else p.rotation_mode.lower().replace('quaternion','rotation_quaternion').replace('axis_angle','rotation_axis_angle')
+                for path in ('location',rotation,'scale'):
+                    full='pose.bones['+json.dumps(n)+'].'+path
+                    for index in range(len(getattr(p,path))):
+                        if (full,index) not in neutral:p.keyframe_insert(path,index=index,frame=0,group=n)
+                for k,value in builder.props.get(n,{}).items():
+                    p[k]=value
+                    if ('pose.bones['+json.dumps(n)+']['+json.dumps(k)+']',0) not in neutral:p.keyframe_insert('['+json.dumps(k)+']',frame=0,group=n)
+            for number,name,values in cached:
+                for n,(mat,props) in values.items():
+                    p=rig.pose.bones[n];p.matrix_basis=mat;key_transform(p,number)
+                    for k,value in props.items():p[k]=value;p.keyframe_insert('['+json.dumps(k)+']',frame=number,group=n)
+            frames={number for number,_,_ in cached}|{0}
+            # A channel keyed for the first time stays at rest on the other poses.
+            others=sorted({number for number,_,_ in entries(active(context))}-frames)
+            for curve in face_curves(rig):
+                if (curve.data_path,curve.array_index) in existing:continue
+                rest=curve.evaluate(0)
+                for number in others:curve.keyframe_points.insert(number,rest,options={'FAST'})
+            for curve in face_curves(rig):
+                for key in curve.keyframe_points:
+                    if round(key.co.x) in frames and abs(key.co.x-round(key.co.x))<1e-4:key.interpolation='LINEAR'
+                curve.update()
+            context.scene.frame_start=min(context.scene.frame_start,0)
+            context.scene.frame_end=max(context.scene.frame_end,max(frames))
+            rig.rbc_facs_body=mesh
+            sync_markers(context.scene,active(context))
+        return [name for _,name,_ in cached],skipped
     except Exception:
-        obj.animation_data.action=old_action
-        if old_action and old_slot:obj.animation_data.action_slot=old_slot
-        for n,mat in old_pose.items():obj.pose.bones[n].matrix_basis=mat
+        animation.action=action
+        raise
+    finally:
+        for n,mat in old_pose.items():rig.pose.bones[n].matrix_basis=mat
         for n,props in old_props.items():
-            for key,value in props.items():obj.pose.bones[n][key]=value
-        if created:bpy.data.actions.remove(created)
-        context.scene.frame_set(frame,subframe=subframe);raise
-    finally:obj['rbc_busy']=False;context.scene.tool_settings.use_keyframe_insert_auto=auto
+            for key,value in props.items():rig.pose.bones[n][key]=value
+        context.scene.frame_set(frame,subframe=subframe)
+        rig['rbc_busy']=False;context.scene.tool_settings.use_keyframe_insert_auto=auto
 
-class RBC_OT_facs_generate(bpy.types.Operator):
-    bl_idname='rbc.generate_facs';bl_label='Generate FACS Poses';bl_options={'REGISTER','UNDO'}
-    bl_description='Create facial control keys from the FACS export pose list; preserve the previous action'
-    def invoke(self,context,event):
-        try:selected_pair(context)
-        except ValueError as exc:
-            self.report({'ERROR'},str(exc))
-            return {'CANCELLED'}
-        return context.window_manager.invoke_props_dialog(self,width=320)
 
-    def draw(self,context):
-        obj,_=selected_pair(context)
-        self.layout.prop(obj.rbc_settings,'facs_strength')
-        self.layout.prop(obj.rbc_settings,'facs_jaw_angle',text='Jaw Angle')
-        self.layout.prop(obj.rbc_settings,'facs_eye_angle',text='Eye Angle')
+def split_poses(rig,poses):
+    """(empty, keyed) among (frame, pose) pairs; Neutral joins empty when frame 0 has no keys."""
+    keyed=keyed_frames(rig)
+    empty=[pose for pose in poses if pose[0] not in keyed]
+    if 0 not in keyed:empty.insert(0,(0,'Neutral'))
+    return empty,[pose for pose in poses if pose[0] in keyed]
 
-    def execute(self,context):
-        try:
-            obj,mesh=selected_pair(context)
-            if obj.mode=='EDIT':raise ValueError('Leave Edit Mode to generate facial poses.')
-            result=generate_poses(obj,mesh,context)
-        except Exception as exc:self.report({'ERROR'},str(exc));return {'CANCELLED'}
-        count=len(result['generated'])-1;skipped=len(result['skipped'])
-        self.report({'WARNING'} if skipped else {'INFO'},f'Generated {count} poses'+(f'; {skipped} need additional mappings — see the FACS report' if skipped else ''))
-        return {'FINISHED'}
+
+def generate_chosen(context,poses,mode):
+    """Generate for the Manage Poses choice: 'EMPTY' or 'ALL'. Returns (level, message) or None."""
+    if mode not in ('EMPTY','ALL') or generate_problem(context):return None
+    rig,mesh=selected_pair(context)
+    if rig.mode=='EDIT':return 'ERROR','Leave Edit Mode to generate poses'
+    empty,keyed=split_poses(rig,poses)
+    chosen=empty+(keyed if mode=='ALL' else [])
+    if not chosen:return None
+    replace={frame for frame,_ in keyed} if mode=='ALL' else set()
+    done,skipped=generate_poses(rig,mesh,context,sorted(chosen),replace)
+    count=len([name for name in done if name!='Neutral'])
+    if skipped:
+        return 'WARNING',f'Generated {count} poses. Not generated: '+'; '.join(f'{name} ({reason})' for name,reason in skipped[:4])+(' ...' if len(skipped)>4 else '')
+    return 'INFO',f'Generated {count} poses'
+
 
 def weighted_vertices(mesh,rig):
     names={bone.name for bone in rig.data.bones if bone.use_deform}
@@ -368,7 +407,7 @@ class RBC_OT_select_excess_weights(bpy.types.Operator):
         return {'FINISHED'}
 
 
-CLASSES=(RBC_OT_facs_generate,RBC_OT_select_excess_weights)
+CLASSES=(RBC_OT_select_excess_weights,)
 def register():
     from . import RBC_Settings
     RBC_Settings.facs_strength=FloatProperty(name='Pose Strength',description='Scale all generated facial movements and rotations; affects newly generated pose keys',default=1,min=.1,max=2)
