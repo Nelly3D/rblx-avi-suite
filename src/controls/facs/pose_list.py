@@ -621,7 +621,7 @@ class ROBLOXFACS_OT_import_poses(bpy.types.Operator):
         description='Put the poses in the add-on\'s group order (Mouth, Eyes, Brows...) with each left pose next to '
                     'its right pose, which makes posing quicker. Roblox does not require any order. Each pose\'s keys move with it, so every pose still looks the '
                     'same. Off: poses keep the frames they have on the imported object and no keys move',
-        default=True, options={'SKIP_SAVE'}, update=lambda self, context: self.move or setattr(self, 'overwrite', False))
+        default=True, options={'SKIP_SAVE'}, update=lambda self, context: None if self.move else setattr(self, 'overwrite', False))
     overwrite: bpy.props.BoolProperty(
         name='Overwrite Action',
         description="Move the keys in the rig's current Action. Off: the keys move in a duplicate that is put on "
