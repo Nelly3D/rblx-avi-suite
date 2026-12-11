@@ -16,6 +16,47 @@ def active(context):
     return store(context.scene) if avatar_rig(context) else None
 
 
+def needs_action(context):
+    """True when OK will give the avatar rig a new Action because it has none."""
+    from ...avatar_rig import avatar_rig
+    rig = avatar_rig(context)
+    return rig is not None and not (rig.animation_data and rig.animation_data.action)
+
+
+def new_action_name(rig):
+    return rig.name + ' FACS Poses'
+
+
+def key_rest(rig, frames):
+    """Key every bone's location and rotation at rest on these frames, where it has no key yet."""
+    from ...facs_keys import REST
+    animation = rig.animation_data
+    action = animation.action
+    driven = {(d.data_path, d.array_index) for d in animation.drivers}
+    frames = sorted(frames)
+    for bone in rig.pose.bones:
+        rotation = {'QUATERNION': 'rotation_quaternion', 'AXIS_ANGLE': 'rotation_axis_angle'}.get(
+            bone.rotation_mode, 'rotation_euler')
+        for prop in ('location', rotation):
+            path = f'pose.bones["{bpy.utils.escape_identifier(bone.name)}"].{prop}'
+            for index, value in enumerate(REST[prop]):
+                if (path, index) in driven:
+                    continue
+                curve = action.fcurve_ensure_for_datablock(rig, path, index=index, group_name=bone.name)
+                points = curve.keyframe_points
+                keyed = {round(k.co.x) for k in points if abs(k.co.x - round(k.co.x)) < 1e-4}
+                missing = [frame for frame in frames if frame not in keyed]
+                if not missing:
+                    continue
+                start = len(points)
+                points.add(len(missing))
+                for offset, frame in enumerate(missing):
+                    key = points[start + offset]
+                    key.co = (frame, value)
+                    key.interpolation = 'LINEAR'
+                curve.update()
+
+
 def display_entries(obj):
     poses = entries(obj)
     return [(0, 'Frame0', 'Neutral'), *poses] if poses else []
@@ -341,7 +382,8 @@ class ROBLOXFACS_PT_generate_settings(bpy.types.Panel):
 class ROBLOXFACS_OT_manage_poses(bpy.types.Operator):
     bl_idname = 'roblox_facs.manage_poses'
     bl_label = 'FACS Poses'
-    bl_description = 'Add base poses, enable or disable poses, and add a combination pose'
+    bl_description = ('Add base poses, enable or disable poses, and add a combination pose. A rig with no Action '
+                      'gets a new one on OK')
     bl_options = {'INTERNAL', 'UNDO'}
 
     rows: bpy.props.CollectionProperty(type=ROBLOXFACS_PG_pose_row)
@@ -376,7 +418,10 @@ class ROBLOXFACS_OT_manage_poses(bpy.types.Operator):
     @classmethod
     def poll(cls, context):
         obj = active(context)
-        return obj is not None and obj.is_editable
+        if obj is None:
+            cls.poll_message_set('Choose your rig in the Rigging panel first')
+            return False
+        return obj.is_editable
 
     def invoke(self, context, event):
         obj = active(context)
@@ -404,10 +449,12 @@ class ROBLOXFACS_OT_manage_poses(bpy.types.Operator):
 
     def draw(self, context):
         layout = self.layout
-        pair = layout.row(align=True)
-        pair.prop_enum(self, 'bulk', 'DESELECT')
+        self.draw_setup(context, layout)
+        outer = layout.box()
+        pair = outer.row(align=True)
         pair.prop_enum(self, 'bulk', 'SELECT')
-        pose_panels = layout.column(align=True)
+        pair.prop_enum(self, 'bulk', 'DESELECT')
+        pose_panels = outer.column(align=True)
         panel = pose_panels.box()
         from .descriptions import icon_value
         panel.label(text='Combination Poses', icon_value=icon_value('combination'))
@@ -470,7 +517,6 @@ class ROBLOXFACS_OT_manage_poses(bpy.types.Operator):
                 summary.separator(type='LINE', factor=0.45)
                 summary.label(text=f'Enabled Poses  {enabled_count} / {len(base_names)}')
 
-        self.draw_generate(context, layout)
         footer = layout.row(align=True)
         footer.scale_y = 1.2
         # Confirm the staged edits directly instead of invoking a second dialog.
@@ -485,10 +531,24 @@ class ROBLOXFACS_OT_manage_poses(bpy.types.Operator):
                 copy.enabled = item.enabled
         confirm.generate_mode = self.generate_mode
 
-    def draw_generate(self, context, layout):
+    def draw_setup(self, context, layout):
+        """The rig and Action the poses use, Generate Poses, and the select buttons."""
         from ..facs_generate import generate_problem
+        from ...avatar_rig import avatar_rig
+        rig = avatar_rig(context)
+        new = needs_action(context)
         box = layout.box()
-        problem = generate_problem(context)
+        info = box.column(align=True)
+        for label, text, icon in (('Rig', rig.name, 'ARMATURE_DATA'),
+                                  ('Action', new_action_name(rig) + '  (new)' if new else rig.animation_data.action.name,
+                                   'ADD' if new else 'ACTION')):
+            line = info.split(factor=0.2, align=True)
+            line.label(text=label)
+            value = line.row()
+            value.active = False
+            value.label(text=text, icon=icon)
+        box.separator(type='LINE', factor=0.45)
+        problem = generate_problem(context, rig, new)
         head = box.row(align=True)
         toggle = head.row()
         toggle.enabled = not problem
@@ -500,22 +560,22 @@ class ROBLOXFACS_OT_manage_poses(bpy.types.Operator):
             line = box.row()
             line.enabled = False
             line.label(text=problem)
-            return
-        ticked, missing = self.generate_counts(context)
-        choices = box.row(align=True)
-        choices.enabled = context.scene.rbx_generate_poses
-        option = choices.row(align=True)
-        option.enabled = bool(ticked)
-        option.prop_enum(self, 'generate_mode', 'ALL')
-        option = choices.row(align=True)
-        option.enabled = bool(missing)
-        option.prop_enum(self, 'generate_mode', 'EMPTY')
+        else:
+            ticked, missing = self.generate_counts(context)
+            choices = box.row(align=True)
+            choices.enabled = context.scene.rbx_generate_poses
+            option = choices.row(align=True)
+            option.enabled = bool(ticked)
+            option.prop_enum(self, 'generate_mode', 'ALL')
+            option = choices.row(align=True)
+            option.enabled = bool(missing)
+            option.prop_enum(self, 'generate_mode', 'EMPTY')
 
     def generate_counts(self, context):
         """(ticked poses, ticked poses with no face keys) for the staged choices."""
-        from ..facs_generate import keyed_frames, selected_pair
-        rig, _ = selected_pair(context)
-        keyed = keyed_frames(rig)
+        from ..facs_generate import keyed_frames
+        from ...avatar_rig import avatar_rig
+        keyed = set() if needs_action(context) else keyed_frames(avatar_rig(context))
         frames = {name: frame for frame, _, name in entries(active(context))}
         core = {item[0] for item in _allowed[:17]}
         names = [row.name for row in self.rows if row.enabled or row.name in core]
@@ -523,6 +583,11 @@ class ROBLOXFACS_OT_manage_poses(bpy.types.Operator):
         return len(names), sum(frames.get(name) not in keyed for name in names)
 
     def execute(self, context):
+        from ...avatar_rig import avatar_rig
+        rig = avatar_rig(context)
+        new = needs_action(context)
+        if new:
+            rig.animation_data_create().action = bpy.data.actions.new(new_action_name(rig))
         obj = active(context)
         existing = {name: key for _, key, name in entries(obj)}
         names = set(existing)
@@ -569,6 +634,13 @@ class ROBLOXFACS_OT_manage_poses(bpy.types.Operator):
                                      self.generate_mode if context.scene.rbx_generate_poses else 'NONE')
         except Exception as exc:
             result = 'ERROR', str(exc)
+        if new:
+            key_rest(rig, {0, *(frame for frame, _, _ in enabled_entries(obj))})
+            context.scene.frame_start = min(context.scene.frame_start, 0)
+            context.scene.roblox_facs_settings.create_markers = True
+            sync_markers(context.scene, obj, enabled=True)
+            note = f'Made {rig.animation_data.action.name} on {rig.name}'
+            result = (result[0], note + '. ' + result[1]) if result else ('INFO', note)
         if result:
             self.report({result[0]}, result[1])
         return {'FINISHED'}
