@@ -2,7 +2,7 @@
 import re
 
 import bpy
-from .pose_data import entries, append_pose, renumber, move_keys, disabled_poses, preference_owner, sync_markers, DISABLED_KEY
+from .pose_data import entries, append_pose, move_keys, disabled_poses, preference_owner, sync_markers, DISABLED_KEY
 
 _signature = None
 _allowed = ()
@@ -772,7 +772,7 @@ def draw_pose_actions(layout, obj, has_poses):
                      icon='POSE_HLT')
     if has_poses:
         actions.operator('object.remove_facs_poses', text='', icon='TRASH')
-    buttons.operator('roblox_facs.import_poses', text='Import', icon='IMPORT')
+    buttons.operator('roblox_facs.import_poses', text='Import Poses', icon='IMPORT')
 
 
 def draw(layout, context):
@@ -800,37 +800,6 @@ def jump_choices(self, context):
     _jump_items = [(str(index), row.name, f'Frame {row.frame}', index)
                    for index, row in enumerate(context.window_manager.roblox_facs_rows)]
     return _jump_items or [('NONE', 'No poses', '', 0)]
-
-
-def needs_sort(context):
-    """True when the pose list (and so its keys) is not in category order yet."""
-    from .pose_data import current_action
-    obj = active(context)
-    action = current_action(context.scene)
-    if obj is None or action is None or not action.is_editable:
-        return False
-    rows = entries(obj)
-    ordered = sorted(rows, key=lambda row: pose_sort_key(row[2]))
-    return [row[2] for row in rows] != [row[2] for row in ordered]
-
-
-class ROBLOXFACS_OT_sort_poses(bpy.types.Operator):
-    """Reorder the FACS poses by category, with each left pose next to its right pose. Each pose's keys and markers in this Action move with it, so every pose still looks the same"""
-    bl_idname = 'roblox_facs.sort_poses'
-    bl_label = 'Sort FACS Poses'
-    bl_options = {'REGISTER', 'UNDO'}
-
-    @classmethod
-    def poll(cls, context):
-        return needs_sort(context)
-
-    def execute(self, context):
-        obj = active(context)
-        moved = renumber(obj, context.scene, pose_sort_key)
-        sync_markers(context.scene, obj)
-        refresh(context)
-        self.report({'INFO'}, f'Moved {len(moved)} poses into category order')
-        return {'FINISHED'}
 
 
 class ROBLOXFACS_OT_jump_to_pose(bpy.types.Operator):
@@ -891,7 +860,7 @@ def unregister_keymaps():
 
 
 classes = (ROBLOXFACS_PG_pose_row, ROBLOXFACS_UL_poses, ROBLOXFACS_OT_select_combination,
-           ROBLOXFACS_PT_add_combination, ROBLOXFACS_PT_generate_settings, ROBLOXFACS_OT_manage_poses, ROBLOXFACS_OT_import_poses, ROBLOXFACS_OT_sort_poses, ROBLOXFACS_OT_jump_to_pose)
+           ROBLOXFACS_PT_add_combination, ROBLOXFACS_PT_generate_settings, ROBLOXFACS_OT_manage_poses, ROBLOXFACS_OT_import_poses, ROBLOXFACS_OT_jump_to_pose)
 
 
 def register(poses):

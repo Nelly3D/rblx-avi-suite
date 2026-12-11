@@ -50,17 +50,6 @@ def enabled_definitions(scene):
             if key not in expression_keys or name not in disabled}
 
 
-def synchronize(obj, scene, poses, frames=None):
-    old = entries(obj)
-    if poses and 'Frame0' not in obj:
-        obj['Frame0'] = 'Neutral'
-    for frame, key, name in old:
-        del obj[key]
-    for frame, name in zip(frames if frames is not None else range(1, len(poses) + 1), poses):
-        obj[f"Frame{frame}"] = name
-    sync_markers(scene,obj)
-
-
 def append_pose(obj, scene, name):
     """Append without closing pre-existing frame gaps or moving other poses."""
     frame = max((row[0] for row in entries(obj)), default=0) + 1
@@ -153,30 +142,3 @@ def move_keys(action, moved, names):
                  for name, frame in json.loads(action[owned_key])]
         action[owned_key] = json.dumps(sorted(owned))
     return removed
-
-
-def renumber(obj, scene, order_key):
-    """Reorder the pose list in place and move each pose's keys and markers with it.
-
-    The same frame numbers are reused, so keys on other frames are never touched.
-    Nothing changes when an action holding the poses can't be edited.
-    """
-    rows = entries(obj)
-    frames = [frame for frame, _, _ in rows]
-    ordered = sorted(rows, key=lambda row: order_key(row[2]))
-    moved = {row[0]: frame for row, frame in zip(ordered, frames) if row[0] != frame}
-    if not moved:
-        return {}
-    action = current_action(scene)
-    if action and not action.is_editable:
-        return {}
-    names = {frame: name for frame, _, name in rows}
-    if action:
-        move_keys(action, moved, names)
-    markers = [m for m in scene.timeline_markers if m.frame in moved and m.name == names[m.frame]]
-    for marker in markers:
-        marker.frame = moved[marker.frame]
-    if scene.frame_subframe == 0 and scene.frame_current in moved:
-        scene.frame_set(moved[scene.frame_current])
-    synchronize(obj, scene, [row[2] for row in ordered], frames)
-    return moved
