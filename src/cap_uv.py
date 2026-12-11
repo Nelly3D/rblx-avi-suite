@@ -50,7 +50,7 @@ def perimeter_uv(values,torso):
 def front_basis(bm,region_layer,region,uv,torso):
     import numpy as np
     from mathutils import Vector
-    width=388 if torso else 264;low,high=(2/388,130/388) if torso else (66/264,130/264)
+    low,high=(2/388,130/388) if torso else (66/264,130/264)
     points=[];coordinates=[];normal=Vector((0,0,0))
     for face in bm.faces:
         if face[region_layer]!=region:continue
@@ -66,7 +66,6 @@ def front_basis(bm,region_layer,region,uv,torso):
     return tangent.normalized(),-normal.normalized()
 
 def projected_square(triangles,basis):
-    from mathutils import Vector
     if basis is None:raise ValueError('Cannot find the front UV orientation for this root cap. Use Planar caps or check its template UVs.')
     normal=triangles[0].normal.normalized();x=basis[0]-normal*basis[0].dot(normal)
     if x.length<1e-8:raise ValueError('Front UV direction is parallel to the cap normal; cannot orient this cap.')

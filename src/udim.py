@@ -186,7 +186,6 @@ def colour_only_materials(parts,resources):
                 if clone.use_nodes:
                     tree=clone.node_tree
                     shaders=[n for n in tree.nodes if n.type=='BSDF_PRINCIPLED']
-                    active=used_nodes(clone)
                     for node in shaders:
                         for socket in node.inputs:
                             if socket.name=='Base Color':continue

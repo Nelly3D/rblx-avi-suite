@@ -778,9 +778,6 @@ def draw_pose_actions(layout, obj, has_poses):
 def draw(layout, context):
     body = layout
     obj = active(context)
-    if obj is None:
-        body.label(text='Select an object', icon='INFO')
-        return
     wm = context.window_manager
     values = display_entries(obj)
     expected = (obj.as_pointer(), tuple(values), frozenset(disabled_poses(obj)))

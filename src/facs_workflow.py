@@ -1,5 +1,5 @@
 """Export-only FACS metadata and structural reference-rig face-root discovery."""
-import bpy,json
+import json
 
 MAP_KEY='rbc_facs_export_map'
 

@@ -1,5 +1,5 @@
 """Explicit mapping refresh, shape mirroring, and Tool-tab pose settings."""
-import bpy,json,re
+import bpy,json
 from mathutils import Matrix,Vector
 
 class RBC_OT_refresh_mapping(bpy.types.Operator):

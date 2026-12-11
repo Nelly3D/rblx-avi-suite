@@ -1,6 +1,5 @@
 """Finish and verify an editable rest-pose result before the UI session adopts it."""
 import bpy
-import json
 
 
 def finish(payload, scene, rig, objects, package):

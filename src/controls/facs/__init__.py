@@ -1,13 +1,3 @@
-bl_info = {
-    "name": "Roblox FACS",
-    "author": "M3D",
-    "version": (1, 16, 2),
-    "blender": (5, 2, 1),
-    "location": "3D Viewport > Sidebar > Roblox FACS",
-    "description": "Set and manage Roblox FACS custom properties",
-    "category": "Object",
-}
-
 import bpy
 # Blender reloads the package on add-on updates, but Python otherwise keeps
 # imported child modules cached. Reload children after the old unregister.
@@ -84,15 +74,7 @@ CORE_FACS_POSES = ALL_FACS_POSES[:17]
 
 
 # =========================================================
-# General Helpers
-# =========================================================
-
-def armature_poll(self, obj):
-    return obj is not None and obj.type == 'ARMATURE'
-
-
-# =========================================================
-# Timeline Marker Backup
+# FACS Pose Markers
 # =========================================================
 
 def refresh_facs_markers(context):
@@ -103,8 +85,7 @@ def refresh_facs_markers(context):
 
 def timeline_markers_update(self, context):
     if context:
-        from .pose_data import migrate,sync_markers
-        migrate(context.scene)
+        from .pose_data import sync_markers
         sync_markers(context.scene,pose_list.active(context),enabled=self.create_markers)
         if self.create_markers:
             for window in context.window_manager.windows:
@@ -128,27 +109,6 @@ class RobloxFACSProperties(bpy.types.PropertyGroup):
         update=timeline_markers_update,
     )
 
-    root_armature: bpy.props.PointerProperty(
-        name="Rig",
-        description=(
-            "Rig used to find the immediate "
-            "child of HeadBase"
-        ),
-        type=bpy.types.Object,
-        poll=armature_poll,
-    )
-
-    saved_timeline_markers: bpy.props.StringProperty(
-        name="Saved Timeline Markers",
-        default="",
-        options={'HIDDEN'},
-    )
-
-    marker_backup_valid: bpy.props.BoolProperty(
-        name="Marker Backup Valid",
-        default=False,
-        options={'HIDDEN'},
-    )
 
 
 # =========================================================

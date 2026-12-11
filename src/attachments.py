@@ -3,7 +3,7 @@ import bpy,json,gzip,math,queue,threading,re,time
 from pathlib import Path
 from functools import lru_cache
 from mathutils import Matrix,Vector
-from bpy.props import StringProperty,BoolProperty,IntProperty,FloatProperty,CollectionProperty,PointerProperty,EnumProperty
+from bpy.props import StringProperty,BoolProperty,IntProperty,CollectionProperty,PointerProperty,EnumProperty
 from bpy.app.handlers import persistent
 
 GRIP_POINTS = ('LeftGrip_Att', 'RightGrip_Att')
@@ -186,7 +186,6 @@ def draw_markers():
 
 class RBXSUITE_PG_catalog(bpy.types.PropertyGroup):
     asset_id:StringProperty();attachment:StringProperty();gear:BoolProperty(default=False);root:PointerProperty(type=bpy.types.Object)
-    scale:FloatProperty(default=1,options={'HIDDEN'}) # legacy storage, ignored by native-size previews
 
 SEEDS=[('Classic ROBLOX Fedora','1029025','Hat_Att'),('ROBLOX Girl Hair','48474294','Hair_Att'),('Crimson Winter Scarf','99860652','Neck_Att'),('Totally Loaded Backpack','501965064','BodyBack_Att'),('Spider Shoulder Friend','64485985','LeftCollar_Att'),('Snake Eyes','19380685','FaceFront_Att')]
 def cache_dir():return Path(bpy.utils.user_resource('DATAFILES',path='roblox_avatar_suite/catalog',create=True))
@@ -239,7 +238,7 @@ def upsert_entry(scene,data):
     if entry is None:entry=scene.rbx_catalog_items.add();entry.asset_id=data['asset_id']
     if entry.root and entry.attachment!=data['attachment']:
         remove_preview(entry.root);entry.root=None
-    entry.name=data['name'];entry.attachment=data['attachment'];entry.scale=1
+    entry.name=data['name'];entry.attachment=data['attachment']
     entry.gear=data.get('gear',entry.gear or entry.asset_id in DEFAULT_GEAR_IDS)
     ensure_card(entry)
     return entry
@@ -498,7 +497,7 @@ def trim_preview_cache(scene):
 
 def selected_changed(scene,context):
     if _selecting:return
-    entry=ensure_selection(scene)
+    ensure_selection(scene)
     trim_preview_cache(scene)
     apply_item_visibility(scene)
     request_selected(scene)
@@ -734,7 +733,6 @@ def initialize(*args):
     _preview_linear.clear();_preview_used.clear()
     for scene in bpy.data.scenes:
         for entry in scene.rbx_catalog_items:
-            entry.scale=1
             if not entry.gear and entry.attachment=='RightGrip_Att' and entry.asset_id.isascii() and entry.asset_id.isdecimal():
                 try:
                     if entry.asset_id in DEFAULT_GEAR_IDS:

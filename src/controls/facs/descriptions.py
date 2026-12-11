@@ -12,7 +12,7 @@ def register_icons():
     global _icons
     _icons=bpy.utils.previews.new()
     load_icon('facial_pose', 'facial_expression.png')
-    for group in ('eyes', 'brows', 'nose', 'mouth', 'tongue', 'jaw', 'combination', 'markers'):
+    for group in ('eyes', 'brows', 'nose', 'mouth', 'tongue', 'jaw', 'combination'):
         load_icon(group, f'facs_{group}.png')
 
 

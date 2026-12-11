@@ -60,7 +60,7 @@ def append_pose(obj, scene, name):
     return frame
 
 def current_action(scene):
-    rig=scene.rbc_armature or scene.roblox_facs_settings.root_armature
+    rig=scene.rbc_armature
     return rig.animation_data.action if rig and rig.animation_data else None
 
 
@@ -101,34 +101,6 @@ def sync_markers(scene, obj, enabled=None):
         action[key]=value
     elif not keep and key in action:
         del action[key]
-
-
-def migrate(scene):
-    import bpy,json
-    settings=scene.roblox_facs_settings
-    if not settings.marker_backup_valid:
-        return
-    from ...facs_workflow import store
-    obj=store(scene)
-    generated={(name,frame) for frame,_,name in entries(obj)}
-    backup=json.loads(settings.saved_timeline_markers or '[]')
-    for m in list(scene.timeline_markers):
-        if not m.camera and (m.name,m.frame) in generated:
-            scene.timeline_markers.remove(m)
-    remaining=[(m.name,m.frame,m.camera.name if m.camera else None) for m in scene.timeline_markers]
-    for item in backup:
-        pair=item['name'],item['frame'],item.get('camera')
-        if pair in remaining:
-            remaining.remove(pair)
-        else:
-            m=scene.timeline_markers.new(pair[0],frame=pair[1])
-            if pair[2]:
-                m.camera=bpy.data.objects.get(pair[2])
-    settings.marker_backup_valid=False
-    settings.saved_timeline_markers=''
-    sync_markers(scene,obj,enabled=settings.create_markers)
-
-
 
 
 def move_keys(action, moved, names):

@@ -455,7 +455,6 @@ def _part_mesh(context, obj, region, normals, coordinates, bake_shapes, cap_exis
         borders = [edge for edge in bm.edges if edge.is_boundary and
                    generate_caps and (cap_existing or not edge[original_boundary])]
         for border in _boundary_components(borders):
-            from . import cap_uv
             neighbours={PARTS[e[adjacent]-1] for e in border if e[adjacent]>0}
             rim={uv.name:cap_uv.rim_data(border,uv) for uv in bm.loops.layers.uv.values()}
             material = border[0].link_faces[0].material_index
@@ -917,7 +916,7 @@ def check_texture_files(objects, settings, filepath, resources):
 
 def export_bundle(context, obj, filepath, options, active_uv=False):
     """Export a private scene; never change the user's selection or source data."""
-    from . import _body_export_names,pose_preview
+    from . import pose_preview
     export_warnings.clear()
     pose_preview.stop()
     scene = context.scene

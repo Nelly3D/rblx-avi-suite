@@ -1,10 +1,7 @@
 """Explicit facial mapping and the combined Avatar Bundle Tool sidebar."""
 import bpy
-import json
 import re
-import math
 from bpy.props import StringProperty,IntProperty,BoolProperty
-from mathutils import Vector
 
 REGIONS=[('ALL','All'),('UNASSIGNED','Unassigned'),('BROW','Brows'),('EYE','Eyes'),('LID','Eyelids'),('LIP','Lips'),('JAW','Jaw'),('CHEEK','Cheeks'),('TONGUE','Tongue'),('POINT','General Controls')]
 ROLE_BUTTONS={
@@ -43,13 +40,6 @@ def sync_rows(obj):
     if saved_jaw not in obj.data.bones:
         jaw_rows=[r.bone for r in s.rows if r.position=='Jaw' and r.bone in obj.data.bones]
         if len(jaw_rows)==1:saved_jaw=jaw_rows[0]
-    if saved_jaw not in obj.data.bones and obj.get('rbc_manifest'):
-        # Recover older saved rigs whose BODY jaw row lost its settings link.
-        explicit=[b.name for b in obj.data.bones if b.get('rbc_face_role')=='JAW']
-        if len(explicit)==1:saved_jaw=explicit[0]
-        else:
-            exact=[b.name for b in obj.data.bones if re.sub(r'[^a-z]','',b.name.lower())=='jaw' and b.get('rbc_face_role')!='UNASSIGNED']
-            if len(exact)==1:saved_jaw=exact[0]
     if saved_jaw in obj.data.bones and not obj.data.bones[saved_jaw].name.startswith('RBC_'):
         obj.data.bones[saved_jaw]['rbc_face_role']='JAW'
     for row in s.rows:
@@ -304,8 +294,6 @@ def finish_shapes(obj,data,scale):
 
 CLASSES=(RBC_OT_tab,RBC_OT_pick,RBC_OT_role,RBC_OT_unassign,RBC_UL_map)
 _facs_owned=False
-_borrowed=[]
-_panels=[]
 
 def register():
     global _facs_owned

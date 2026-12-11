@@ -1,6 +1,6 @@
 """Transient viewport face playback. Never inserts keys or edits an action."""
-import bpy,time,math,json
-from bpy.props import BoolProperty,FloatProperty,EnumProperty,IntProperty,CollectionProperty,StringProperty
+import bpy,time,json
+from bpy.props import BoolProperty,FloatProperty,EnumProperty,CollectionProperty
 from bpy.app.handlers import persistent
 from mathutils import Matrix
 _state=None
@@ -184,7 +184,6 @@ def start_camera(context):
 def start_mix(context):
     """Show the Mix Poses weights on the rig until stopped; never keys."""
     global _state,_draw
-    from . import check_face,pose_mix
     stop()
     scene=context.scene;rig=scene.rbc_armature
     if not rig or rig.mode=='EDIT':
@@ -400,7 +399,6 @@ def step(elapsed=None):
         step_camera(state)
         return True
     if 'clip' in state:
-        from . import check_face
         delta=max(0.,elapsed-state['last_elapsed'])
         state['last_elapsed']=elapsed
         if state['paused']:return True
@@ -532,7 +530,6 @@ def draw_influence_overlay():
 
 def apply_clip_position(state):
     from . import check_face
-    scene=state['scene']
     position=state['position']
     check_face.apply(state['rig'],state['clip'],position)
     if state['paused']:
@@ -776,7 +773,7 @@ def draw_clips(layout,context,active):
 # Two columns: animations on the left, ROM clips on the right.
 CLIP_ORDER=('Expressions','Mouth ROM','Dialogue','Brows ROM','FACS','Eyes ROM')
 
-PROPS={'rbx_camera_strength':FloatProperty(name='Strength',description='Multiplies how strongly your face drives each FACS pose',default=1.,min=.1,max=3.,soft_max=2.),'rbx_camera_smoothing':FloatProperty(name='Smoothing',description='Higher values steady jitter but follow your face more slowly',default=.4,min=0.,max=.9),'rbx_camera_swap':BoolProperty(name='Swap Left and Right',description='Drive the opposite side, like a mirror, if the avatar winks the wrong eye',default=False),'rbx_check_face_overlay':BoolProperty(name='FACS Influences',description='Show FACS names and percentages beneath the viewport statistics only while facial animation is paused',default=True,update=lambda self,context:redraw()),'rbx_check_face_speed':FloatProperty(name='Speed',description='Facial animation playback multiplier; 1 is normal speed',default=1.,min=.1,max=4.),'rbx_check_face_position':position_property(),'rbx_check_face_clip':EnumProperty(name='Facial Animation',description='Facial animation that Play and the pose arrows use',items=[(name,name,'') for name in CLIP_ORDER],default='Expressions'),'rbx_check_face_influences':CollectionProperty(type=RBXSUITE_PG_face_influence,options={'SKIP_SAVE'}),'rbx_check_face_influence_index':IntProperty(options={'SKIP_SAVE'}),'rbx_check_face_loop':BoolProperty(name='Loop',description='Repeat the facial animation until stopped',default=False),'rbx_face_preview_hold':FloatProperty(name='Hold Pose',description='Seconds to hold the current face pose before returning or starting the next cycle; independent of playback speed',default=0,min=0,max=30,subtype='TIME'),'rbx_face_preview_pause':FloatProperty(name='Loop Pause',description='Seconds to hold after each complete loop; bounce holds the neutral pose',default=0,min=0,max=30,subtype='TIME'),'rbx_face_preview_bounce':BoolProperty(default=False),'rbx_face_preview_loop':BoolProperty(default=True),'rbx_face_preview_speed':FloatProperty(default=1,min=.1,max=4),'rbx_face_preview_ease_in':FloatProperty(name='Ease In',description='Slow start strength; zero gives a linear start',default=1,min=0,max=1),'rbx_face_preview_ease_out':FloatProperty(name='Ease Out',description='Slow finish strength; zero gives a linear finish',default=1,min=0,max=1)}
+PROPS={'rbx_camera_strength':FloatProperty(name='Strength',description='Multiplies how strongly your face drives each FACS pose',default=1.,min=.1,max=3.,soft_max=2.),'rbx_camera_smoothing':FloatProperty(name='Smoothing',description='Higher values steady jitter but follow your face more slowly',default=.4,min=0.,max=.9),'rbx_camera_swap':BoolProperty(name='Swap Left and Right',description='Drive the opposite side, like a mirror, if the avatar winks the wrong eye',default=False),'rbx_check_face_overlay':BoolProperty(name='FACS Influences',description='Show FACS names and percentages beneath the viewport statistics only while facial animation is paused',default=True,update=lambda self,context:redraw()),'rbx_check_face_speed':FloatProperty(name='Speed',description='Facial animation playback multiplier; 1 is normal speed',default=1.,min=.1,max=4.),'rbx_check_face_position':position_property(),'rbx_check_face_clip':EnumProperty(name='Facial Animation',description='Facial animation that Play and the pose arrows use',items=[(name,name,'') for name in CLIP_ORDER],default='Expressions'),'rbx_check_face_influences':CollectionProperty(type=RBXSUITE_PG_face_influence,options={'SKIP_SAVE'}),'rbx_check_face_loop':BoolProperty(name='Loop',description='Repeat the facial animation until stopped',default=False),'rbx_face_preview_hold':FloatProperty(name='Hold Pose',description='Seconds to hold the current face pose before returning or starting the next cycle; independent of playback speed',default=0,min=0,max=30,subtype='TIME'),'rbx_face_preview_pause':FloatProperty(name='Loop Pause',description='Seconds to hold after each complete loop; bounce holds the neutral pose',default=0,min=0,max=30,subtype='TIME'),'rbx_face_preview_bounce':BoolProperty(default=False),'rbx_face_preview_loop':BoolProperty(default=True),'rbx_face_preview_speed':FloatProperty(default=1,min=.1,max=4),'rbx_face_preview_ease_in':FloatProperty(name='Ease In',description='Slow start strength; zero gives a linear start',default=1,min=0,max=1),'rbx_face_preview_ease_out':FloatProperty(name='Ease Out',description='Slow finish strength; zero gives a linear finish',default=1,min=0,max=1)}
 HANDLERS=('save_pre','load_pre','undo_pre','render_pre','frame_change_pre')
 CLASSES=(RBXSUITE_PG_face_influence,RBXSUITE_OT_clip_control,RBXSUITE_OT_face_preview,RBXSUITE_OT_camera_page)
 

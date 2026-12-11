@@ -4,8 +4,6 @@ import json
 import math
 import re
 from mathutils import Matrix, Vector
-from bpy.props import StringProperty
-from bpy.app.handlers import persistent
 
 
 def side_of(name, bone):
@@ -110,14 +108,12 @@ def selected_names(obj):
 
 
 def draw_generated(layout,context):
-    from . import selected_rig,ctl
-    from .v2 import limb_for
+    from . import selected_rig
     if context.scene.rbc_edit_shape:
         from .. import custom_shapes
         custom_shapes.draw(layout,context);return
     obj=selected_rig(context)
     if not obj:__import__(__package__.split('.controls')[0]+'.avatar_rig',fromlist=['x']).draw_needed(layout,context);return
-    s=obj.rbc_settings
     from .maintenance import view_flags
     controllers,reference=view_flags(obj)
     split=layout.split(factor=.3)
@@ -213,7 +209,6 @@ def finish_v3(obj,context,data,scale):
     from .v4 import isolate_controls,finish_shapes
     isolate_controls(obj)
     finish_shapes(obj,data,scale)
-    obj['rbc_controls_isolated']=True
     restore_colors(obj)
     obj.update_tag();context.view_layer.update()
 
@@ -305,7 +300,7 @@ def key_transform(pb,frame):
 
 def generate_with_animation(obj,context):
     from . import _generate_core,auto_map,validate,ctl,mch,snapshot
-    from .v2 import remove_rig,key_limb
+    from .v2 import remove_rig
     if obj.mode=='EDIT':bpy.ops.object.mode_set(mode='OBJECT')
     auto_map(obj);validate(obj)
     settings=obj.rbc_settings
@@ -418,7 +413,7 @@ def rest_changed(obj):
 
 
 def sync_rest(obj,context,force=False):
-    from . import _generate_core,auto_map,validate
+    from . import _generate_core,validate
     from .v2 import remove_rig,mesh_shape
     if not obj.get('rbc_manifest'):return
     if context.object and context.object!=obj and context.object.mode!='OBJECT':bpy.ops.object.mode_set(mode='OBJECT')
@@ -513,37 +508,13 @@ class RBC_OT_finish_original(bpy.types.Operator):
         return {'FINISHED'}
 
 
-_pending=set()
-
-
-@persistent
-def watch_rest(scene,depsgraph):
-    if bpy.app.background:return
-    obj=bpy.context.view_layer.objects.active
-    if not obj or obj.type!='ARMATURE' or obj.mode=='EDIT' or not obj.get('rbc_manifest') or obj.get('rbc_busy') or obj.name in _pending:return
-    from . import snapshot
-    if obj.get('rbc_failed_rest')==json.dumps(snapshot(obj),sort_keys=True):return
-    if not obj.get('rbc_editing_original') and not rest_changed(obj):return
-    name=obj.name;_pending.add(name)
-    def update():
-        try:
-            o=bpy.data.objects.get(name)
-            if o and o.mode!='EDIT' and bpy.context.view_layer.objects.active==o:sync_rest(o,bpy.context)
-        except Exception as e:
-            if o:o['rbc_sync_error']=str(e);o['rbc_failed_rest']=json.dumps(snapshot(o),sort_keys=True)
-        finally:_pending.discard(name)
-    bpy.app.timers.register(update,first_interval=.1)
-
-
 CLASSES=(RBC_OT_edit_original,RBC_OT_finish_original)
 
 
 def register():
     for cls in CLASSES:bpy.utils.register_class(cls)
-    # Rebuilds are explicit. Imported FBX metadata must never trigger generation.
 
 
 def unregister():
-    if watch_rest in bpy.app.handlers.depsgraph_update_post:bpy.app.handlers.depsgraph_update_post.remove(watch_rest)
     for cls in reversed(CLASSES):bpy.utils.unregister_class(cls)
 

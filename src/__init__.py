@@ -270,7 +270,6 @@ def _unregister_export():
 from . import controls,suite_ui,avatar_rig,pie_menu
 
 def register():
-    suite_ui.check_conflicts()
     try:
         suite_ui.register()
         _register_export()

@@ -17,39 +17,13 @@ def is_generated(obj,bone):
     return bone.name in data.get('generated',()) or bone.name.startswith('RBC_')
 
 def view_flags(obj):
-    return (bool(obj.get('rbc_show_controllers',not obj.get('rbc_controls_hidden',False))),
-            bool(obj.get('rbc_show_reference',obj.get('rbc_controls_hidden',False))))
+    return bool(obj.get('rbc_show_controllers',True)),bool(obj.get('rbc_show_reference',False))
 
 def capture_visibility(obj):
     controllers,reference=view_flags(obj)
     obj['rbc_edit_visibility']=json.dumps({'controllers':controllers,'reference':reference})
 
-def migrate_visibility_drivers(obj):
-    """Blender 5.2 moved pose visibility from Bone.hide to PoseBone.hide."""
-    animation=obj.data.animation_data
-    if not animation:return
-    saved=json.loads(obj.get('rbc_visibility_drivers','{}'))
-    for old in list(animation.drivers):
-        path=old.data_path
-        if not(path.startswith('bones[') and path.endswith('.hide') and 'RBC_' in path):continue
-        newpath='pose.'+path
-        current=obj.animation_data.drivers.find(newpath) if obj.animation_data else None
-        if current is None:
-            current=obj.driver_add(newpath);current.driver.type=old.driver.type
-            for v in list(current.driver.variables):current.driver.variables.remove(v)
-            for variable in old.driver.variables:
-                v=current.driver.variables.new();v.name=variable.name;v.type=variable.type
-                for source,target in zip(variable.targets,v.targets):
-                    for name in ('id_type','id','data_path','bone_target','transform_type','transform_space','rotation_mode'):
-                        try:setattr(target,name,getattr(source,name))
-                        except (AttributeError,TypeError,ValueError):pass
-            current.driver.expression=old.driver.expression;current.driver.use_self=old.driver.use_self;current.mute=old.mute
-        if path in saved:saved[newpath]=saved.pop(path)
-        animation.drivers.remove(old)
-    if saved:obj['rbc_visibility_drivers']=json.dumps(saved)
-
 def visibility_drivers(obj,muted):
-    migrate_visibility_drivers(obj)
     saved=json.loads(obj.get('rbc_visibility_drivers','{}'))
     for block in (obj,obj.data):
         animation=block.animation_data
@@ -65,7 +39,6 @@ def visibility_drivers(obj,muted):
 def apply_visibility(obj,controllers,reference):
     visibility_drivers(obj,not controllers)
     obj['rbc_show_controllers']=controllers;obj['rbc_show_reference']=reference
-    obj['rbc_controls_hidden']=not controllers;obj['rbc_controls_isolated']=not reference
     for col in obj.data.collections_all:
         col.is_solo=False;col.is_visible=True
     for bone in obj.data.bones:
