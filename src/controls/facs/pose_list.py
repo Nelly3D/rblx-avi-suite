@@ -617,16 +617,16 @@ class ROBLOXFACS_OT_import_poses(bpy.types.Operator):
     bl_options = {'UNDO'}
 
     move: bpy.props.BoolProperty(
-        name='Sort Poses by Group',
+        name='Use Default Pose Order',
         description='Put the poses in group order (Mouth, Eyes, Brows...) with each left pose next to its right '
                     'pose, which makes posing quicker. Each pose\'s keys move with it, so every pose still looks the '
                     'same. Off: poses keep the frames they have on the imported object and no keys move',
-        default=True, options={'SKIP_SAVE'}, update=lambda self, context: setattr(self, 'copy', self.move))
-    copy: bpy.props.BoolProperty(
-        name='Duplicate Action',
-        description='Sort the keys in a duplicate of the Action and put the duplicate on the rig. The original '
-                    'Action is kept unchanged in the file',
-        default=True, options={'SKIP_SAVE'})
+        default=True, options={'SKIP_SAVE'}, update=lambda self, context: self.move or setattr(self, 'overwrite', False))
+    overwrite: bpy.props.BoolProperty(
+        name='Overwrite Action',
+        description="Move the keys in the rig's current Action. Off: the keys move in a duplicate that is put on "
+                    'the rig, and the original Action is kept unchanged in the file',
+        default=False, options={'SKIP_SAVE'})
 
     @classmethod
     def poll(cls, context):
@@ -659,9 +659,9 @@ class ROBLOXFACS_OT_import_poses(bpy.types.Operator):
             value.label(text=text, icon=icon)
         options = layout.column()
         options.prop(self, 'move')
-        copy = options.row()
-        copy.enabled = self.move and action is not None
-        copy.prop(self, 'copy')
+        overwrite = options.row()
+        overwrite.enabled = self.move and action is not None
+        overwrite.prop(self, 'overwrite')
         added, off = import_counts(context, found)
         result = layout.box().column(align=True)
         result.label(text='What happens', icon='INFO')
@@ -672,10 +672,10 @@ class ROBLOXFACS_OT_import_poses(bpy.types.Operator):
             lines.append(f'Poses keep the frames they have on {source.name}')
         elif action is None:
             lines.append('Sorts poses by group. The rig has no Action, so no keys move')
-        elif self.copy:
-            lines += ['Sorts poses by group and moves their keys in', f'a duplicate: {action.name} Sorted']
+        elif self.overwrite:
+            lines += ['Sorts poses and moves their keys in', action.name]
         else:
-            lines += ['Sorts poses by group and moves their keys in', action.name]
+            lines += ['Sorts poses and moves their keys in', f'a duplicate: {action.name} Sorted']
         for text in lines:
             row = result.row()
             row.active = False
@@ -740,7 +740,7 @@ class ROBLOXFACS_OT_import_poses(bpy.types.Operator):
         moved = {frame: frames[name] for name, frame in sources.items() if name in frames and frame != frames[name]}
         if not moved:
             return note + f'. {action.name} already matches the pose list'
-        if self.copy:
+        if not self.overwrite:
             slot = animation.action_slot
             target = action.copy()
             target.name = action.name + ' Sorted'
@@ -757,7 +757,7 @@ class ROBLOXFACS_OT_import_poses(bpy.types.Operator):
         removed = move_keys(target, moved, {frame: name for name, frame in sources.items()})
         context.scene.frame_end = max(context.scene.frame_end, *moved.values())
         note += f'. Reordered {len(moved)} poses in {target.name}'
-        if self.copy:
+        if not self.overwrite:
             note += f' (copy of {action.name}, which is kept)'
         if removed:
             note += f'. Removed {removed} keys on frames that now hold another pose'
