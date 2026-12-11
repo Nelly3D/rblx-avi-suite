@@ -280,6 +280,11 @@ class RBXSUITE_PT_face(bpy.types.Panel):
             note.label(text='No avatar rig chosen yet',icon='ARMATURE_DATA')
             note.label(text='Choose it in the Rigging panel',icon='BLANK1')
             start.operator('roblox_facs.manage_poses',text='Add Poses');return
+        from .controls.facs.pose_data import entries
+        store=facs.pose_list.active(context)
+        if not entries(store):
+            # No poses yet: only the buttons that add them.
+            facs.pose_list.draw_pose_actions(l,store,False);return
         reference=l.column()
         reference.enabled=not pose_preview.running()
         facs.preview.draw_reference(reference,context)
