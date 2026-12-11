@@ -617,9 +617,9 @@ class ROBLOXFACS_OT_import_poses(bpy.types.Operator):
     bl_options = {'UNDO'}
 
     move: bpy.props.BoolProperty(
-        name='Use Default Pose Order',
-        description='Put the poses in group order (Mouth, Eyes, Brows...) with each left pose next to its right '
-                    'pose, which makes posing quicker. Each pose\'s keys move with it, so every pose still looks the '
+        name='Sort Poses by Group',
+        description='Put the poses in the add-on\'s group order (Mouth, Eyes, Brows...) with each left pose next to '
+                    'its right pose, which makes posing quicker. Roblox does not require any order. Each pose\'s keys move with it, so every pose still looks the '
                     'same. Off: poses keep the frames they have on the imported object and no keys move',
         default=True, options={'SKIP_SAVE'}, update=lambda self, context: self.move or setattr(self, 'overwrite', False))
     overwrite: bpy.props.BoolProperty(
