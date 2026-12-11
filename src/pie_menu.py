@@ -1,9 +1,9 @@
-"""One pie menu, Shift+Alt+R, for the add-on's tools that live outside its panels."""
+"""One pie menu, Alt+X, for the add-on's tools that live outside its panels."""
 import bpy
 
-KEY = ('R', {'shift': True, 'alt': True})
+KEY = ('X', {'alt': True})
 # The Window keymap answers wherever the mouse is (viewport, sidebar, Outliner,
-# timeline...). Shift+Alt+R is free there and in every editor's default keymap.
+# timeline...). Alt+X is free there and in every editor's default keymap (Blender 5.3).
 KEYMAPS = (('Window', 'EMPTY', 'WINDOW'),)
 _keymap_items = []
 
@@ -20,19 +20,15 @@ class RBXSUITE_MT_pie(bpy.types.Menu):
         pie.operator('rbx_suite.flip_current_pose', icon='ARROW_LEFTRIGHT')
         pie.operator('rbx_suite.go_to_counterpart', icon='FRAME_NEXT')
         pie.operator('roblox_facs.jump_to_pose', icon='VIEWZOOM')
-        pie.operator('roblox_facs.sort_poses', icon='SORTSIZE')
         pie.operator('rbx_suite.flip_all_poses', text=FLIP_ALL_LABEL, icon='POSE_HLT')
-        pie.operator('rbx_suite.use_avatar_rig', icon='ARMATURE_DATA')
-        toggles = pie.box().column()
-        toggles.prop(context.scene, 'rbx_auto_flip_poses')
+        pie.prop(context.scene, 'rbx_auto_flip_poses')
         action = facs_marker_action(context)
-        markers = toggles.row()
         if action is None:
+            markers = pie.row()
             markers.enabled = False
-            markers.label(text='Show Roblox FACS Markers', icon='CHECKBOX_DEHLT')
+            markers.operator('wm.call_menu_pie', text='Show Roblox FACS Markers', icon='CHECKBOX_DEHLT')
         else:
-            markers.prop(action, 'rbx_show_facs_markers')
-
+            pie.prop(action, 'rbx_show_facs_markers')
 
 def register():
     bpy.utils.register_class(RBXSUITE_MT_pie)
