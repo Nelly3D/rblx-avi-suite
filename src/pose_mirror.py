@@ -93,8 +93,13 @@ def flip_setup(context):
         bone = rig.pose.bones.get(name)
         if bone and name not in paired and abs(bone.bone.head_local.x) < max(1e-6, bone.length * 0.01):
             pairs.append(mirror_basis(bone, bone))
-    frames = {name: frame for frame, _, name in pose_data.entries(body)}
-    return rig, body, animation, pairs, frames
+    # The pose list lives on the avatar rig; old Frame properties left on the
+    # body mesh are not read (they go stale after an import reorder).
+    poses = pose_list.active(context)
+    if poses is None:
+        raise ValueError('Choose the avatar rig first')
+    frames = {name: frame for frame, _, name in pose_data.entries(poses)}
+    return rig, poses, animation, pairs, frames
 
 
 def check_new_counterpart(body, target_name):
@@ -196,11 +201,7 @@ def current_pose_name(context):
     scene = context.scene
     if scene.frame_subframe:
         return None
-    try:
-        _, body = selected_pair(context)
-    except ValueError:
-        return None
-    for frame, _, name in pose_data.entries(body):
+    for frame, _, name in pose_data.entries(pose_list.active(context)):
         if frame == scene.frame_current:
             return name
     return None
@@ -241,12 +242,7 @@ class RBXSUITE_OT_go_to_counterpart(bpy.types.Operator):
     def execute(self, context):
         name = current_pose_name(context)
         target = counterpart(name) if name else None
-        try:
-            _, body = selected_pair(context)
-        except ValueError as error:
-            self.report({'WARNING'}, str(error))
-            return {'CANCELLED'}
-        frames = {pose: frame for frame, _, pose in pose_data.entries(body)}
+        frames = {pose: frame for frame, _, pose in pose_data.entries(pose_list.active(context))}
         if not target or target not in frames:
             self.report({'WARNING'}, 'Move the playhead to a sided pose whose other side exists')
             return {'CANCELLED'}
