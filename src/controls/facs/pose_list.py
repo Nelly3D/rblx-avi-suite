@@ -617,15 +617,15 @@ class ROBLOXFACS_OT_import_poses(bpy.types.Operator):
     bl_options = {'UNDO'}
 
     move: bpy.props.BoolProperty(
-        name='Move Keys to Match',
-        description="Imported poses go into category order, so their frames change. Move each pose's keys to "
-                    "its new frame in the rig's Action so every pose still looks the same. Off: poses keep their "
-                    'frames and no keys move',
-        default=True, options={'SKIP_SAVE'})
+        name='Sort Poses by Group',
+        description='Put the poses in group order (Mouth, Eyes, Brows...) with each left pose next to its right '
+                    'pose, which makes posing quicker. Each pose\'s keys move with it, so every pose still looks the '
+                    'same. Off: poses keep the frames they have on the imported object and no keys move',
+        default=True, options={'SKIP_SAVE'}, update=lambda self, context: setattr(self, 'copy', self.move))
     copy: bpy.props.BoolProperty(
-        name='Keep Original Action',
-        description='Move the keys in a copy of the Action and put the copy on the rig. The original Action is kept '
-                    'unchanged in the file',
+        name='Duplicate Action',
+        description='Sort the keys in a duplicate of the Action and put the duplicate on the rig. The original '
+                    'Action is kept unchanged in the file',
         default=True, options={'SKIP_SAVE'})
 
     @classmethod
@@ -649,7 +649,7 @@ class ROBLOXFACS_OT_import_poses(bpy.types.Operator):
         combos = sum('_' in name for name in found)
         box = layout.box().column(align=True)
         for label, text, icon in (('From', source.name, 'OBJECT_DATA'),
-                                  ('', f'{len(found) - combos} poses, {combos} combinations', 'BLANK1'),
+                                  ('', f'{len(found)} poses ({len(found) - combos} base, {combos} combination)', 'BLANK1'),
                                   ('Rig', rig.name, 'ARMATURE_DATA'),
                                   ('Action', action.name if action else 'None', 'ACTION')):
             line = box.split(factor=0.22, align=True)
@@ -669,13 +669,13 @@ class ROBLOXFACS_OT_import_poses(bpy.types.Operator):
         if off:
             lines.append(f"Turns off {off} poses {source.name} doesn't have")
         if not self.move:
-            lines.append('Poses keep their frames. No keys move')
+            lines.append(f'Poses keep the frames they have on {source.name}')
         elif action is None:
-            lines.append('The rig has no Action, so no keys move')
+            lines.append('Sorts poses by group. The rig has no Action, so no keys move')
         elif self.copy:
-            lines += ['Moves keys in a copy of the Action:', f'    {action.name} Reordered']
+            lines += ['Sorts poses by group and moves their keys in', f'a duplicate: {action.name} Sorted']
         else:
-            lines.append(f'Moves keys in {action.name}')
+            lines += ['Sorts poses by group and moves their keys in', action.name]
         for text in lines:
             row = result.row()
             row.active = False
@@ -743,7 +743,7 @@ class ROBLOXFACS_OT_import_poses(bpy.types.Operator):
         if self.copy:
             slot = animation.action_slot
             target = action.copy()
-            target.name = action.name + ' Reordered'
+            target.name = action.name + ' Sorted'
             action.use_fake_user = True
             animation.action = target
             if slot is not None and animation.action_slot is None:
@@ -768,9 +768,8 @@ def draw_pose_actions(layout, obj, has_poses):
     buttons = layout.column(align=True)
     buttons.enabled = obj.is_editable
     actions = buttons.row(align=True)
-    from .descriptions import icon_value
     actions.operator('roblox_facs.manage_poses', text='Manage Poses' if has_poses else 'Add Poses',
-                     icon_value=icon_value('facial_pose'))
+                     icon='POSE_HLT')
     if has_poses:
         actions.operator('object.remove_facs_poses', text='', icon='TRASH')
     buttons.operator('roblox_facs.import_poses', text='Import', icon='IMPORT')
