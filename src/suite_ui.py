@@ -273,12 +273,23 @@ class RBXSUITE_PT_face(bpy.types.Panel):
         from . import pose_preview
         l=self.layout;l.use_property_split=True;l.use_property_decorate=False
         from . import avatar_rig
-        if avatar_rig.avatar_rig(context) is None:return avatar_rig.draw_needed(l,context)
+        if avatar_rig.avatar_rig(context) is None:
+            # Add Poses picks the rig, so the FACS panel needs no other setup.
+            start=l.column();start.use_property_split=False
+            start.label(text='No avatar rig chosen yet',icon='ARMATURE_DATA')
+            start.operator('roblox_facs.manage_poses',text='Add Poses');return
         reference=l.column()
         reference.enabled=not pose_preview.running()
         facs.preview.draw_reference(reference,context)
         header,poses=l.panel('suite_facs_poses',default_closed=False)
-        header.label(text='Poses')
+        from .controls.facs.pose_data import current_action
+        action=current_action(context.scene)
+        if action:
+            # The Action that holds the poses, on the right of the header.
+            split=header.split(factor=0.25);split.label(text='Poses')
+            name=split.row();name.alignment='RIGHT';name.active=False
+            name.label(text=action.name,icon='ACTION')
+        else:header.label(text='Poses')
         if poses:
             poses.enabled=not pose_preview.running()
             poses.use_property_split=False
