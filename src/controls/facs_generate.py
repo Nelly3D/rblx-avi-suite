@@ -8,9 +8,9 @@ from mathutils import Matrix,Vector,Quaternion
 from bpy.props import FloatProperty,PointerProperty
 
 
-def selected_pair(context,rig=None):
+def selected_pair(context):
     from . import selected_rig
-    rig=rig or selected_rig(context)
+    rig=selected_rig(context)
     mesh=getattr(context.scene,'rbx_avatar_source',None) or (rig.rbc_facs_body if rig else None)
     if not rig or not rig.get('rbc_manifest'):raise ValueError('Choose a rig with generated controls.')
     if not mesh:raise ValueError('Choose the body mesh in the Body panel.')
@@ -217,9 +217,9 @@ def keyed_frames(rig):
     return frames
 
 
-def generate_problem(context,rig=None,new_action=False):
-    """Why poses can't be generated for the avatar rig (or ``rig``), or ''."""
-    try:rig,_=selected_pair(context,rig)
+def generate_problem(context,new_action=False):
+    """Why poses can't be generated for the avatar rig, or ''."""
+    try:rig,_=selected_pair(context)
     except ValueError:return 'Needs a rig made with Generate Controls and the body that uses it'
     if json.loads(rig['rbc_manifest']).get('transfer_mode')=='BODY':return 'This rig kept its face animation on the original bones'
     if not face_controls(rig):return 'Map the face controls in Rigging first'

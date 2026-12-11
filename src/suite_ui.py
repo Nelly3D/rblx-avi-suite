@@ -279,7 +279,7 @@ class RBXSUITE_PT_face(bpy.types.Panel):
             note=start.column(align=True)
             note.label(text='No avatar rig chosen yet',icon='ARMATURE_DATA')
             note.label(text='Choose it in the Rigging panel',icon='BLANK1')
-            start.operator('roblox_facs.manage_poses',text='Add Poses');return
+            start.operator('roblox_facs.manage_poses',text='Add Poses',icon_value=facs.descriptions.icon_value('facial_pose'));return
         from .controls.facs.pose_data import entries
         store=facs.pose_list.active(context)
         if not entries(store):
