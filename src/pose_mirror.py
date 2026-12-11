@@ -384,8 +384,9 @@ def _run_auto_flip():
     edited = [pair for pair, old, new in zip(pairs, previous, signature) if old != new]
     _auto['busy'] = True
     try:
+        # No undo step of its own: the flip rides along with the user's edit, so one
+        # Ctrl+Z takes back both sides (a separate step made undo need two presses).
         flip_poses(context, context.scene, body, animation, edited, frames, [(name, target)], jump=False)
-        bpy.ops.ed.undo_push(message=AUTO_FLIP_LABEL)
     except Exception as error:
         print('Avatar Suite: auto flip stopped:', error)
     finally:
