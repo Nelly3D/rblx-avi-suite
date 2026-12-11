@@ -274,9 +274,11 @@ class RBXSUITE_PT_face(bpy.types.Panel):
         l=self.layout;l.use_property_split=True;l.use_property_decorate=False
         from . import avatar_rig
         if avatar_rig.avatar_rig(context) is None:
-            # Add Poses picks the rig, so the FACS panel needs no other setup.
+            # Add Poses stays greyed until the rig is chosen in Rigging.
             start=l.column();start.use_property_split=False
-            start.label(text='No avatar rig chosen yet',icon='ARMATURE_DATA')
+            note=start.column(align=True)
+            note.label(text='No avatar rig chosen yet',icon='ARMATURE_DATA')
+            note.label(text='Choose it in the Rigging panel',icon='BLANK1')
             start.operator('roblox_facs.manage_poses',text='Add Poses');return
         reference=l.column()
         reference.enabled=not pose_preview.running()
