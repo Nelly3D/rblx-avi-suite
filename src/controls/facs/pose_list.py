@@ -452,8 +452,8 @@ class ROBLOXFACS_OT_manage_poses(bpy.types.Operator):
         self.draw_setup(context, layout)
         outer = layout.box()
         pair = outer.row(align=True)
-        pair.prop_enum(self, 'bulk', 'DESELECT')
         pair.prop_enum(self, 'bulk', 'SELECT')
+        pair.prop_enum(self, 'bulk', 'DESELECT')
         pose_panels = outer.column(align=True)
         panel = pose_panels.box()
         from .descriptions import icon_value
