@@ -181,8 +181,6 @@ def finish_rig(obj,context,data,roles,scale):
         obj.pose.bones[name].bone.hide_select=True
         obj.pose.bones[name].custom_shape=None
     customize_shapes(obj,data,roles,scale)
-    obj['rbc_controls_hidden']=False
-    obj['rbc_controls_isolated']=False
     mechanism.is_visible=False
     for b in mechanism.bones:b.hide=True
     context.view_layer.update()

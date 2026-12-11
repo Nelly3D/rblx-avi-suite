@@ -1,8 +1,6 @@
 """One compact sidebar, shared inputs, and export-only metadata policy."""
-import bpy,os,re,sys
+import bpy,re,sys
 from bpy.props import EnumProperty
-
-TAB_ITEMS=[('MODEL','Model','Body regions and object groups'),('RIG','Rig','Controls and bone mapping'),('FACE','Face','FACS poses and reference'),('EXPORT','Export','FBX and texture conversion')]
 
 def body_updated(self,context):
     body=self.rbx_avatar_source
@@ -15,7 +13,6 @@ def body_updated(self,context):
         from .avatar_rig import is_tagged
         if len(set(rigs))==1 and hasattr(self,'rbc_armature') and is_tagged(rigs[0]):
             self.rbc_armature=rigs[0]
-            if hasattr(self,'roblox_facs_settings'):self.roblox_facs_settings.root_armature=rigs[0]
 
 def rig_updated(self,context):
     from . import avatar_rig
@@ -24,8 +21,6 @@ def rig_updated(self,context):
     if rig and rig.mode!='EDIT':
         from .controls.maintenance import live_controls,view_flags,apply_visibility
         if live_controls(rig):apply_visibility(rig,*view_flags(rig))
-    if hasattr(self,'roblox_facs_settings') and self.rbc_armature:
-        self.roblox_facs_settings.root_armature=self.rbc_armature
     if hasattr(self,'rbx_face_root_override'):detect_face_root(self)
 
 def detect_face_root(scene):
@@ -373,9 +368,6 @@ def regions_ready():
     if not hasattr(bpy.data,'scenes'):return .1
     for scene in bpy.data.scenes:
         if not hasattr(scene,'rbx_region_index'):return None
-        from .controls.facs.pose_data import migrate
-        if hasattr(scene,'roblox_facs_settings'):
-            migrate(scene)
         if scene.rbx_suite_uv not in {'KEEP','SINGLE'}:
             scene.rbx_suite_uv='KEEP'
         if scene.rbc_armature and not scene.rbx_face_root_override:detect_face_root(scene)
@@ -386,28 +378,11 @@ def regions_ready():
 def regions_loaded(*args):
     regions_ready()
 
-def check_conflicts():
-    conflicts=[]
-    for rna in ('RBC_OT_generate','SBS_OT_select_objects','OBJECT_OT_set_facs_poses','RBX_AVATAR_OT_export','EXPORT_SCENE_OT_fbx_applied_shapes'):
-        cls=bpy.types.Operator.bl_rna_get_subclass_py(rna,None)
-        if cls:conflicts.append(cls.__module__.split('.')[0])
-    if conflicts:raise RuntimeError('Disable the separate Rig Controls, FACS, Select by Suffix and Avatar Export add-ons, restart Blender, then enable Roblox Avatar Suite. Existing scene data is retained.')
-
 def header_icon(icon):
     def draw_header(self,context):self.layout.label(text='',icon=icon)
     return draw_header
 
-def _remove_rhubarb_download():
-    # Lip sync was removed in 2.31.43; delete the Rhubarb copy it downloaded (about 170 MB unpacked).
-    import shutil
-    try:
-        folder=bpy.utils.extension_path_user(__package__,path='rhubarb')
-    except (ValueError,RuntimeError):
-        return
-    if os.path.isdir(folder):shutil.rmtree(folder,ignore_errors=True)
-
 def register():
-    _remove_rhubarb_download()
     for cls,icon in ((RBXSUITE_PT_body,'USER'),(RBXSUITE_PT_main,'EXPORT'),(RBXSUITE_PT_rig,'ARMATURE_DATA'),(RBXSUITE_PT_face,'ACTION')):
         cls.draw_header=header_icon(icon)
     for cls in CLASSES:bpy.utils.register_class(cls)
@@ -452,7 +427,7 @@ def unregister():
     region_tools.unregister()
     if regions_loaded in bpy.app.handlers.load_post:bpy.app.handlers.load_post.remove(regions_loaded)
     if bpy.app.timers.is_registered(regions_ready):bpy.app.timers.unregister(regions_ready)
-    for name in ('rbx_region_index','rbx_suite_uv','rbx_export_udim','rbx_cap_uv','rbx_export_caps','rbx_export_active_uv','rbx_export_force_keys','rbx_export_current_body_pose'):
+    for name in ('rbx_region_index','rbx_suite_uv','rbx_export_udim','rbx_export_caps','rbx_export_active_uv','rbx_export_force_keys','rbx_export_current_body_pose'):
         if hasattr(bpy.types.Scene,name):delattr(bpy.types.Scene,name)
     for cls in reversed(CLASSES):
         if getattr(cls,'is_registered',False):bpy.utils.unregister_class(cls)
@@ -470,7 +445,7 @@ def cleanup_owned_registration():
         handlers=getattr(bpy.app.handlers,name)
         for fn in list(handlers):
             if getattr(fn,'__module__','').startswith(__package__+'.'):handlers.remove(fn)
-    for owner,names in [(bpy.types.Scene,('rbc_armature','rbc_edit_shape','rbc_edit_rig','rbc_edit_bone','roblox_facs_settings','sbs_suffixes','sbs_suffix_index','rbx_suite_tab','rbx_suite_uv','rbx_region_index','rbx_assignment_mode','rbx_export_udim','rbx_cap_uv','rbx_export_caps')),(bpy.types.Object,('rbc_settings','rbc_facs_body')),(bpy.types.WindowManager,('roblox_facs_rows','roblox_facs_row_index'))]:
+    for owner,names in [(bpy.types.Scene,('rbc_armature','rbc_edit_shape','rbc_edit_rig','rbc_edit_bone','roblox_facs_settings','rbx_suite_uv','rbx_region_index','rbx_assignment_mode','rbx_export_udim','rbx_export_caps')),(bpy.types.Object,('rbc_settings','rbc_facs_body')),(bpy.types.WindowManager,('roblox_facs_rows','roblox_facs_row_index'))]:
         for name in names:
             if hasattr(owner,name):delattr(owner,name)
     for _ in range(2):

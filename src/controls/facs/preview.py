@@ -87,7 +87,7 @@ def _activate():
     _initialize(_poses);_started=True;_watch_ui()
 
 
-def draw_placeholder(layout,context,title='No FACS Poses Added',message='Add facial poses below'):
+def draw_placeholder(layout,context,title,message):
     from . import descriptions
     box=layout.box();row=box.row();row.alignment='CENTER'
     row.template_icon(icon_value=descriptions.icon_value(),scale=4.)
@@ -98,11 +98,7 @@ def draw_placeholder(layout,context,title='No FACS Poses Added',message='Add fac
 
 
 def draw_reference(layout,context):
-    from . import pose_list,get_current_pose
-    from .pose_data import entries
-    obj=pose_list.active(context)
-    if not entries(obj):
-        draw_placeholder(layout,context);return
+    from . import get_current_pose
     _watch_ui(context)
     from . import descriptions
     key=(context.window.as_pointer(),context.area.as_pointer())

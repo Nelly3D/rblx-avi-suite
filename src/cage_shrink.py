@@ -38,7 +38,6 @@ def conform_fit(points, faces, body_coords, body_normals, clearance, anchors=Non
     """
     import numpy as np
     from mathutils.kdtree import KDTree
-    from mathutils.bvhtree import BVHTree
     count = len(points)
     anchors = anchors or {}
     neighbors = [set() for _ in range(count)]
@@ -55,7 +54,6 @@ def conform_fit(points, faces, body_coords, body_normals, clearance, anchors=Non
     delta = L@X0
     LtL = L.T@L
     X = X0.copy()
-    tri = []
     body = [Vector(p) for p in body_coords]
     # Triangulate nothing here: callers pass body points with normals; the
     # nearest-surface query uses a point cloud KD-tree.

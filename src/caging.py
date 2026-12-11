@@ -138,9 +138,6 @@ def sync_wire(scene, parts):
     if not wire:
         return
     mapping = json.loads(wire['_rbx_cage_fitted_wire'])
-    # Older previews stored a contiguous slice for each part.
-    if isinstance(mapping, list):
-        mapping = {part: list(range(offset, offset+count)) for part,offset,count in mapping}
     by_part = {o['rbx_cage_part']: o for o in parts}
     expected = [tuple(indices[i] for i in face.vertices) for part,indices in mapping.items()
                 for face in by_part[part].data.polygons]

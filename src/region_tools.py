@@ -1,5 +1,5 @@
 """Non-destructive cut-edge assignment and optional loose facial shell collection."""
-import bpy,bmesh,re,json
+import bpy,bmesh,re
 from mathutils import Vector
 CUT='rbx_split_edge'
 

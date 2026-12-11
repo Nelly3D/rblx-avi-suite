@@ -1,7 +1,6 @@
 """Bake selected follow contributions into pose keys on the current frame."""
 import json
 import bpy
-from mathutils import Vector
 
 
 def split_curve(curve, frame):
@@ -87,7 +86,6 @@ class RBC_OT_bake_follow(bpy.types.Operator):
         action=animation.action
         slot=animation.action_slot
         from .controls.v3 import action_curves
-        curves=list(action_curves(action)) if action else []
         paths={p.path_from_id(prop) for p in bones for prop in
                ('location','rotation_euler','rotation_quaternion','rotation_axis_angle','scale')}
         paths.update(p.path_from_id()+'['+json.dumps(key)+']' for p in bones

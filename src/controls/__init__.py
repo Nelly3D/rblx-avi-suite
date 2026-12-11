@@ -1,10 +1,3 @@
-bl_info = {
-    'name': 'Roblox Avatar Bundle Tool', 'author': 'OpenAI; FACS tools by M3D', 'version': (4, 3, 0),
-    'blender': (5, 2, 1), 'location': 'View3D > Sidebar > Roblox Avatar Bundle Tool',
-    'description': 'Mapped IK/FK and facial controls inside an existing deformation armature',
-    'category': 'Rigging',
-}
-
 import bpy
 import json
 import math
@@ -249,7 +242,6 @@ def _generate_core(obj, context):
         add(mch('JawTarget.'+n),source=n,parent=s.jaw,group='Mechanism')
         add(mch('Follow.'+n),source=n,parent=s.head,group='Mechanism')
         eb[ctl(n)].parent = eb[mch('Follow.'+n)]
-    lowers = [n for n in face_follow if roles.get(n)=='LOWER']
     for limb,defaults in LIMBS.items():
         chain = [getattr(s,limb+'_'+str(i)) for i in range(len(defaults))]
         chain = [n for n in chain if n]
