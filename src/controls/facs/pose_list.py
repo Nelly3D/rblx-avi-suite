@@ -450,7 +450,11 @@ class ROBLOXFACS_OT_manage_poses(bpy.types.Operator):
     def draw(self, context):
         layout = self.layout
         self.draw_setup(context, layout)
-        pose_panels = layout.column(align=True)
+        outer = layout.box()
+        pair = outer.row(align=True)
+        pair.prop_enum(self, 'bulk', 'DESELECT')
+        pair.prop_enum(self, 'bulk', 'SELECT')
+        pose_panels = outer.column(align=True)
         panel = pose_panels.box()
         from .descriptions import icon_value
         panel.label(text='Combination Poses', icon_value=icon_value('combination'))
@@ -566,10 +570,6 @@ class ROBLOXFACS_OT_manage_poses(bpy.types.Operator):
             option = choices.row(align=True)
             option.enabled = bool(missing)
             option.prop_enum(self, 'generate_mode', 'EMPTY')
-        box.separator(type='LINE', factor=0.45)
-        pair = box.row(align=True)
-        pair.prop_enum(self, 'bulk', 'DESELECT')
-        pair.prop_enum(self, 'bulk', 'SELECT')
 
     def generate_counts(self, context):
         """(ticked poses, ticked poses with no face keys) for the staged choices."""
