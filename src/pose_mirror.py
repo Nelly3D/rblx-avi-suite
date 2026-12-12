@@ -325,7 +325,12 @@ CLASSES = (RBXSUITE_OT_flip_current_pose, RBXSUITE_OT_go_to_counterpart, RBXSUIT
 # playhead, flip it into its existing counterpart. Event driven: the depsgraph
 # handler only notices Action updates and schedules one short debounced timer.
 
-_auto = {'busy': False, 'pending': False, 'seen': {}}
+# seen: last pose read per (rig, action, pose), to find which controls an edit changed.
+# history: per (rig, action, pose, pose reading), the controls Auto Flip copied for it.
+# The copy has no undo step of its own, so after Undo or Redo the other side can be one
+# edit behind; history lets _resync copy those controls again.
+_auto = {'busy': False, 'pending': False, 'seen': {}, 'history': {}}
+HISTORY_LIMIT = 500
 AUTO_DELAY = 0.4
 
 
@@ -368,7 +373,7 @@ def _remember(context):
 
 def _run_auto_flip():
     _auto['pending'] = False
-    if _auto['busy']:
+    if _auto['busy'] or _auto.get('resync'):
         return None
     context = bpy.context
     found = _auto_target(context)
@@ -381,7 +386,25 @@ def _run_auto_flip():
     _auto['seen'][key] = signature
     if previous is None or previous == signature:
         return None
-    edited = [pair for pair, old, new in zip(pairs, previous, signature) if old != new]
+    changed = [index for index, (old, new) in enumerate(zip(previous, signature)) if old != new]
+    _record(key, signature, changed)
+    _flip_now(context, found, changed)
+    return None
+
+
+def _record(key, signature, changed):
+    history = _auto['history']
+    entry = history.pop((*key, signature), set())
+    history[(*key, signature)] = entry | set(changed)
+    while len(history) > HISTORY_LIMIT:
+        history.pop(next(iter(history)))
+
+
+def _flip_now(context, found, indexes):
+    rig, body, animation, pairs, frames, name, target = found
+    edited = [pairs[index] for index in sorted(indexes) if index < len(pairs)]
+    if not edited:
+        return
     _auto['busy'] = True
     try:
         # No undo step of its own: the flip rides along with the user's edit, so one
@@ -393,7 +416,53 @@ def _run_auto_flip():
         _auto['busy'] = False
         # Our own frame changes may have restored the source pose; keep its signature current.
         _remember(context)
+
+
+def _resync():
+    """After Undo or Redo: copy again what Auto Flip copied for the pose as it is now."""
+    _auto['resync'] = False
+    if _auto['busy']:
+        return None
+    context = bpy.context
+    found = _auto_target(context)
+    if not found:
+        return None
+    rig, body, animation, pairs, frames, name, target = found
+    key = (rig.name, animation.action.name, name)
+    signature = _signature(pairs)
+    _auto['seen'][key] = signature
+    indexes = _auto['history'].get((*key, signature))
+    if indexes:
+        _flip_now(context, found, indexes)
     return None
+
+
+@bpy.app.handlers.persistent
+def _auto_before_undo_redo(scene, *args):
+    # An edit made just before Undo/Redo may not have been flipped yet: note which
+    # controls it changed, so _resync can copy them if Redo brings that edit back.
+    if not _auto['pending'] or _auto['busy'] or not getattr(scene, 'rbx_auto_flip_poses', False):
+        return
+    found = _auto_target(bpy.context)
+    if not found:
+        return
+    rig, body, animation, pairs, frames, name, target = found
+    key = (rig.name, animation.action.name, name)
+    previous = _auto['seen'].get(key)
+    signature = _signature(pairs)
+    if previous is not None and previous != signature:
+        _record(key, signature, [index for index, (old, new) in enumerate(zip(previous, signature))
+                                 if old != new])
+
+
+@bpy.app.handlers.persistent
+def _auto_undo_redo(scene, *args):
+    if not getattr(scene, 'rbx_auto_flip_poses', False):
+        return
+    # Undo/Redo restored older data: the remembered pose readings no longer describe it.
+    _auto['resync'] = True
+    if not bpy.app.timers.is_registered(_resync):
+        bpy.app.timers.register(_resync, first_interval=0.0)
 
 
 @bpy.app.handlers.persistent
@@ -413,12 +482,17 @@ def _auto_frame(scene, depsgraph=None):
 
 def _auto_toggled(scene, context):
     _auto['seen'].clear()
+    _auto['history'].clear()
     if scene.rbx_auto_flip_poses:
         _remember(context)
 
 
 AUTO_HANDLERS = ((bpy.app.handlers.depsgraph_update_post, _auto_depsgraph),
-                 (bpy.app.handlers.frame_change_post, _auto_frame))
+                 (bpy.app.handlers.frame_change_post, _auto_frame),
+                 (bpy.app.handlers.undo_pre, _auto_before_undo_redo),
+                 (bpy.app.handlers.redo_pre, _auto_before_undo_redo),
+                 (bpy.app.handlers.undo_post, _auto_undo_redo),
+                 (bpy.app.handlers.redo_post, _auto_undo_redo))
 
 
 def register():
@@ -436,9 +510,10 @@ def unregister():
     for handlers, func in AUTO_HANDLERS:
         if func in handlers:
             handlers.remove(func)
-    if bpy.app.timers.is_registered(_run_auto_flip):
-        bpy.app.timers.unregister(_run_auto_flip)
-    _auto.update(busy=False, pending=False, seen={})
+    for timer in (_run_auto_flip, _resync):
+        if bpy.app.timers.is_registered(timer):
+            bpy.app.timers.unregister(timer)
+    _auto.update(busy=False, pending=False, resync=False, seen={}, history={})
     del bpy.types.Scene.rbx_auto_flip_poses
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)
