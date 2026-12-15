@@ -225,11 +225,13 @@ _mix_cache={'key':None,'prepared':None,'sampler':None,'timer':False,'version':0}
 
 @persistent
 def _note_action_edits(scene,depsgraph):
-    """Any Action edit (keys added, moved or changed) makes the read-ahead poses stale."""
-    for update in depsgraph.updates:
-        if isinstance(update.id,bpy.types.Action):
-            _mix_cache['version']+=1
-            return
+    """Any Action edit (keys added, moved or changed) makes the read-ahead poses stale.
+    Updates that change no key (e.g. showing or hiding a collection) are ignored."""
+    from . import action_edits
+    rig=getattr(scene,'rbc_armature',None)
+    animation=rig.animation_data if rig else None
+    if action_edits.keys_changed('mix',depsgraph,animation.action if animation else None):
+        _mix_cache['version']+=1
 
 
 def mix_signature(context,rig):
@@ -264,6 +266,10 @@ def _quiet(context):
         screen=window.screen
         if screen and (screen.is_animation_playing or getattr(screen,'is_scrubbing',False)):return False
         if len(getattr(window,'modal_operators',())):return False
+        # A rendered viewport (Cycles) shows the frames read ahead, so poses would flash by.
+        if screen and scene.render.engine not in ('BLENDER_EEVEE','BLENDER_EEVEE_NEXT','BLENDER_WORKBENCH') and any(
+                space.type=='VIEW_3D' and space.shading.type=='RENDERED'
+                for area in screen.areas for space in area.spaces[:1]):return False
     return True
 
 
@@ -285,6 +291,8 @@ def _warm_tick():
                 cache['timer']=False;return None
             sampler=check_face.PoseSampler(context,rig,set(pose_mix.pose_names(context)))
             sampler.key=key;cache['sampler']=sampler
+            from . import action_edits
+            action_edits.remember('mix',rig.animation_data.action if rig.animation_data else None)
         # Frame changes reset unkeyed bone edits; put the user's pose back each tick.
         saved=pose(rig)
         try:sampler.step(context,budget=.03)
