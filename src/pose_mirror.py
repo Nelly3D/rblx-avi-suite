@@ -50,18 +50,64 @@ def control_pairs(rig, direction):
     return pairs
 
 
+def _rotation_path(bone):
+    return {'QUATERNION': 'rotation_quaternion', 'AXIS_ANGLE': 'rotation_axis_angle'}.get(
+        bone.rotation_mode, 'rotation_euler')
+
+
 def write_pose(frame, pairs, values):
-    for (_, target, _, _), (matrix, follow) in zip(pairs, values):
-        target.matrix_basis = matrix
-        rotation = {'QUATERNION': 'rotation_quaternion', 'AXIS_ANGLE': 'rotation_axis_angle'}.get(
-            target.rotation_mode, 'rotation_euler')
-        for path in ('location', rotation, 'scale'):
-            if not target.keyframe_insert(path, frame=frame, group=target.name):
-                raise RuntimeError('Could not key ' + target.name)
-        for key, value in follow.items():
-            target[key] = value
-            if not target.keyframe_insert('[' + json.dumps(key) + ']', frame=frame, group=target.name):
-                raise RuntimeError(f'Could not key {key} on {target.name}')
+    """Key the flipped values on ``frame`` without moving the playhead.
+
+    Each target bone takes the value only while it is keyed and gets its own pose
+    back straight after, so the viewport never shows another frame (rendered
+    viewports such as Cycles would flash it) and unkeyed edits stay as they are.
+    """
+    saved = {}
+    for (_, target, _, _), _ in zip(pairs, values):
+        if target.name not in saved:
+            saved[target.name] = (target, target.matrix_basis.copy(),
+                                  {key: target[key] for key in FOLLOW if key in target})
+    try:
+        for (_, target, _, _), (matrix, follow) in zip(pairs, values):
+            target.matrix_basis = matrix
+            for path in ('location', _rotation_path(target), 'scale'):
+                if not target.keyframe_insert(path, frame=frame, group=target.name):
+                    raise RuntimeError('Could not key ' + target.name)
+            for key, value in follow.items():
+                target[key] = value
+                if not target.keyframe_insert('[' + json.dumps(key) + ']', frame=frame, group=target.name):
+                    raise RuntimeError(f'Could not key {key} on {target.name}')
+    finally:
+        for target, matrix, follow in saved.values():
+            target.matrix_basis = matrix
+            for key, value in follow.items():
+                target[key] = value
+
+
+def key_unkeyed_edits(rig, frame, bones):
+    """Key these bones on ``frame`` where what is shown differs from their keys.
+
+    Clearing or moving one bone with X-Axis Mirror also changes the other side,
+    but Auto Keying keys only the selected bone; without a key the other bone
+    jumps back on the next frame change, and the pose stops matching its
+    counterpart that Auto Flip just keyed.
+    """
+    from .facs_keys import _curves
+    animation = rig.animation_data
+    curves = {}
+    for curve in _curves(animation.action, animation.action_slot):
+        curves[(curve.data_path, curve.array_index)] = curve
+    for bone in bones:
+        stale = []
+        for path in ('location', _rotation_path(bone), 'scale'):
+            values = getattr(bone, path)
+            for index in range(len(values)):
+                curve = curves.get((bone.path_from_id(path), index))
+                if curve is None or curve.mute or abs(curve.evaluate(frame) - values[index]) > 1e-5:
+                    stale.append(path)
+                    break
+        for path in stale:
+            bone.keyframe_insert(path, frame=frame, group=bone.name)
 
 
 def sample_pose(pairs, follow):
@@ -135,18 +181,21 @@ def flip_poses(context, scene, body, animation, pairs, frames, jobs, jump=True):
             next_frame += 1
     nla = animation.use_nla
     original_frame, subframe = scene.frame_current, scene.frame_subframe
+    moved = False
     finished = False
     try:
-        animation.use_nla = False
         samples = []
         for source_name, _, _, _ in plan:
             source = frames[source_name]
+            # The pose at the playhead is read as shown. Other poses need a frame change,
+            # which only the Flip menu items do (Auto Flip always reads the shown pose).
             if (scene.frame_current, scene.frame_subframe) != (source, 0):
+                animation.use_nla = False
                 scene.frame_set(source)
+                moved = True
             samples.append(sample_pose(pairs, follow=True))
         added_any = False
         for (_, target_name, target, added), values in zip(plan, samples):
-            scene.frame_set(target)
             state['writing'] = True
             write_pose(target, pairs, values)
             if added:
@@ -164,7 +213,7 @@ def flip_poses(context, scene, body, animation, pairs, frames, jobs, jump=True):
         animation.use_nla = nla
         if finished and jump and len(plan) == 1:
             scene.frame_set(plan[0][2])
-        else:
+        elif moved:
             scene.frame_set(original_frame, subframe=subframe)
     return [(target_name, target, added) for _, target_name, target, added in plan]
 
@@ -410,12 +459,17 @@ def _flip_now(context, found, indexes):
         # No undo step of its own: the flip rides along with the user's edit, so one
         # Ctrl+Z takes back both sides (a separate step made undo need two presses).
         flip_poses(context, context.scene, body, animation, edited, frames, [(name, target)], jump=False)
+        # Keep the shown pose equal to its counterpart: edited bones that Auto Keying
+        # left unkeyed (the mirrored side of an X-Axis Mirror edit) get keyed here too.
+        key_unkeyed_edits(rig, frames[name], {source.name: source for source, *_ in edited}.values())
     except Exception as error:
         print('Avatar Suite: auto flip stopped:', error)
     finally:
         _auto['busy'] = False
-        # Our own frame changes may have restored the source pose; keep its signature current.
         _remember(context)
+        # Our own keys are not an edit to react to.
+        from . import action_edits
+        action_edits.remember('auto_flip', animation.action)
 
 
 def _resync():
@@ -467,9 +521,14 @@ def _auto_undo_redo(scene, *args):
 
 @bpy.app.handlers.persistent
 def _auto_depsgraph(scene, depsgraph):
-    if _auto['busy'] or _auto['pending'] or not getattr(scene, 'rbx_auto_flip_poses', False):
+    if _auto['busy'] or not getattr(scene, 'rbx_auto_flip_poses', False):
         return
-    if any(isinstance(update.id, bpy.types.Action) for update in depsgraph.updates):
+    from . import action_edits
+    # Only real key edits count: showing or hiding a collection also lists the Action.
+    rig = getattr(scene, 'rbc_armature', None)
+    animation = rig.animation_data if rig else None
+    if (action_edits.keys_changed('auto_flip', depsgraph, animation.action if animation else None)
+            and not _auto['pending']):
         _auto['pending'] = True
         bpy.app.timers.register(_run_auto_flip, first_interval=AUTO_DELAY)
 
@@ -485,6 +544,10 @@ def _auto_toggled(scene, context):
     _auto['history'].clear()
     if scene.rbx_auto_flip_poses:
         _remember(context)
+        rig = getattr(scene, 'rbc_armature', None)
+        if rig and rig.animation_data:
+            from . import action_edits
+            action_edits.remember('auto_flip', rig.animation_data.action)
 
 
 AUTO_HANDLERS = ((bpy.app.handlers.depsgraph_update_post, _auto_depsgraph),
