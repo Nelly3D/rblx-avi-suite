@@ -29,17 +29,42 @@ def ease(value,ease_in,ease_out):
     t=(lo+hi)*.5
     return t*t*(3.-2.*t)
 
-def cycle_value(elapsed,speed,bounce,pause,loop,hold=0.):
-    """Transition to the pose, hold it, optionally return, then pause."""
-    transition=1./speed;hold=max(0.,hold)
-    duration=transition+hold+(transition if bounce else 0.)
-    if not loop and elapsed>=duration:return None
-    phase=elapsed%(duration+pause) if loop else elapsed
-    if phase>=duration:return 0. if bounce else 1.
-    if phase<transition:return phase*speed
-    if phase<transition+hold or not bounce:return 1.
-    return 1.+(phase-transition-hold)*speed
+def advance_cycle(cycle,delta,speed,bounce,pause,loop,hold=0.):
+    """Move the preview along its cycle by delta seconds and return the pose amount.
 
+    Progress is kept per segment (to the pose, hold, back, pause) and read
+    against the current settings each tick, so changing an option while the
+    preview plays takes effect at once without the pose jumping."""
+    speed=max(1e-3,speed);hold=max(0.,hold);pause=max(0.,pause)
+    seg=cycle.setdefault('seg','in');t=cycle.setdefault('t',0.)
+    # Options switched mid-cycle: continue smoothly from the shown pose.
+    if seg=='out' and not bounce:seg,t='in',1.-t
+    elif seg=='pause' and not loop:seg,t='end',0.
+    for _ in range(8):
+        if seg=='in':
+            t+=delta*speed;delta=0.
+            if t<1.:break
+            delta=(t-1.)/speed;seg,t='hold',0.
+        elif seg=='hold':
+            t+=delta;delta=0.
+            if t<hold:break
+            delta=t-hold;t=0.
+            seg='out' if bounce else ('pause' if loop else 'end')
+        elif seg=='out':
+            t+=delta*speed;delta=0.
+            if t<1.:break
+            delta=(t-1.)/speed;t=0.;seg='pause' if loop else 'end'
+        elif seg=='pause':
+            t+=delta;delta=0.
+            if t<pause:break
+            delta=t-pause;seg,t='in',0.
+        else:break
+    cycle['seg']=seg;cycle['t']=t
+    if seg=='end':return None
+    if seg=='in':return t
+    if seg=='out':return 1.-t
+    if seg=='pause':return 0. if bounce else 1.
+    return 1.
 
 def preview_names(rig,neutral,target):
     from .controls.maintenance import manifest,is_generated
@@ -377,7 +402,7 @@ def start(context):
     rig.update_tag();context.view_layer.update()
     follow_target=resolved_follow_pose(rig,helpers)
     scene.tool_settings.use_keyframe_insert_auto=False
-    _state={'transforms':transforms,'auto_key':auto_key,'scene':scene,'rig':rig,'frame':(current,sub),'saved':saved,'neutral':neutral,'target':target,'names':names,'action':action,'slot':slot,'nla':nla,'started':_clock.sample(time.monotonic(),app_focus.is_foreground(time.monotonic())),'timer':None,'follow_neutral':follow_neutral,'follow_target':follow_target,'constraints':[]}
+    _state={'transforms':transforms,'auto_key':auto_key,'scene':scene,'rig':rig,'frame':(current,sub),'saved':saved,'neutral':neutral,'target':target,'names':names,'action':action,'slot':slot,'nla':nla,'started':_clock.sample(time.monotonic(),app_focus.is_foreground(time.monotonic())),'timer':None,'follow_neutral':follow_neutral,'follow_target':follow_target,'constraints':[],'cycle':{},'last_elapsed':0.}
     # Bake only the preview's follow helpers; blend their resolved motion once.
     # Their live drivers and every original action remain intact.
     for name in helpers:
@@ -415,9 +440,9 @@ def step(elapsed=None):
             state['position']=position
         apply_clip_position(state)
         return True
-    phase=cycle_value(elapsed,scene.rbx_face_preview_speed,scene.rbx_face_preview_bounce,scene.rbx_face_preview_pause,scene.rbx_face_preview_loop,scene.rbx_face_preview_hold)
-    if phase is None:stop();return False
-    value=phase if phase<=1 else 2-phase
+    delta=max(0.,elapsed-state.get('last_elapsed',0.));state['last_elapsed']=elapsed
+    value=advance_cycle(state['cycle'],delta,scene.rbx_face_preview_speed,scene.rbx_face_preview_bounce,scene.rbx_face_preview_pause,scene.rbx_face_preview_loop,scene.rbx_face_preview_hold)
+    if value is None:stop();return False
     weight=ease(value,scene.rbx_face_preview_ease_in,scene.rbx_face_preview_ease_out)
     for name in state['names']:
         p=rig.pose.bones.get(name)
@@ -706,8 +731,9 @@ def draw(layout,context):
         col.operator('rbx_suite.face_preview',
                      text='Stop Pose Preview' if current else 'Play Current Pose',
                      icon='PAUSE' if current else 'PLAY',depress=current)
+        # Options stay live while this preview plays; other previews lock them.
         settings=col.column()
-        settings.enabled=active is None
+        settings.enabled=active is None or current
         s=context.scene
         row=settings.row(align=True)
         row.prop(s,'rbx_face_preview_bounce',text='Bounce')
