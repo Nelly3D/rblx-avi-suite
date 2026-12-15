@@ -57,6 +57,41 @@ def key_rest(rig, frames):
                 curve.update()
 
 
+FOLLOW_KEYS = ('eye_follow', 'jaw_follow')
+
+
+def follow_values(rig):
+    """{(bone, property): value} for every Eye Follow / Jaw Follow setting on the rig."""
+    return {(bone.name, key): float(bone[key]) for bone in rig.pose.bones
+            for key in FOLLOW_KEYS if isinstance(bone.get(key), (int, float))}
+
+
+def key_follows(rig, frames, values):
+    """Key each follow setting with its value on these frames, where it has no key yet."""
+    import json
+    animation = rig.animation_data
+    action = animation.action
+    driven = {(d.data_path, d.array_index) for d in animation.drivers}
+    frames = sorted(frames)
+    for (name, key), value in values.items():
+        path = f'pose.bones[{json.dumps(name)}][{json.dumps(key)}]'
+        if (path, 0) in driven:
+            continue
+        curve = action.fcurve_ensure_for_datablock(rig, path, index=0, group_name=name)
+        points = curve.keyframe_points
+        keyed = {round(k.co.x) for k in points if abs(k.co.x - round(k.co.x)) < 1e-4}
+        missing = [frame for frame in frames if frame not in keyed]
+        if not missing:
+            continue
+        start = len(points)
+        points.add(len(missing))
+        for offset, frame in enumerate(missing):
+            point = points[start + offset]
+            point.co = (frame, value)
+            point.interpolation = 'LINEAR'
+        curve.update()
+
+
 def display_entries(obj):
     poses = entries(obj)
     return [(0, 'Frame0', 'Neutral'), *poses] if poses else []
@@ -145,7 +180,7 @@ def select_pose_frame(wm, index):
 POSE_COLUMNS = (
     ('Mouth', ('+LipCornerPuller', '+LipCornerDown', '+LipStretcher', '+Dimpler', '+UpperLipRaiser', '+LowerLipDepressor',
                'ChinRaiser', 'ChinRaiserUpperLip', 'Pucker', 'FlatPucker', 'Funneler', 'LipsTogether', 'LipPresser', 'UpperLipSuck', 'LowerLipSuck', 'MouthLeft', 'MouthRight',
-               '+CheekRaiser', '+CheekPuff')),
+               '+CheekPuff', '+CheekRaiser')),
     ('Eyes', ('EyesLookLeft', 'EyesLookRight', 'EyesLookUp', 'EyesLookDown', '+EyeClosed', '+EyeUpperLidRaiser')),
 )
 SECONDARY_GROUPS = {
@@ -554,6 +589,8 @@ class ROBLOXFACS_OT_manage_poses(bpy.types.Operator):
             rig.animation_data_create().action = bpy.data.actions.new(new_action_name(rig))
         obj = active(context)
         existing = {name: key for _, key, name in entries(obj)}
+        # Adding poses for the first time keys every follow setting on every pose.
+        follows = follow_values(rig) if new or not existing else {}
         names = set(existing)
         disabled = disabled_poses(obj) & names
         base_names = [item[0] for item in _allowed]
@@ -598,8 +635,12 @@ class ROBLOXFACS_OT_manage_poses(bpy.types.Operator):
                                      self.generate_mode if context.scene.rbx_generate_poses else 'NONE')
         except Exception as exc:
             result = 'ERROR', str(exc)
+        frames = {0, *(frame for frame, _, _ in entries(obj))}
         if new:
             key_rest(rig, {0, *(frame for frame, _, _ in enabled_entries(obj))})
+        if follows and rig.animation_data and rig.animation_data.action:
+            key_follows(rig, frames, follows)
+        if new:
             context.scene.frame_start = min(context.scene.frame_start, 0)
             context.scene.roblox_facs_settings.create_markers = True
             sync_markers(context.scene, obj, enabled=True)
